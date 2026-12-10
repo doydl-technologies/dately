@@ -1,29 +1,17 @@
 #
 # DOYDL's Temporal Parsing & Normalization Engine — dately
 #
-# The `dately` module is a deterministic engine for parsing, resolving, and normalizing
-# temporal expressions across both natural and symbolic language contexts — built for NLP
-# workflows, cross-platform date handling, and fine-grained temporal reasoning.
+# A deterministic engine for parsing, resolving, and normalizing
+# natural and symbolic temporal expressions through structured
+# tokenization, grammatical analysis, and rule-based semantic
+# composition.
 #
-# Designed with formal grammatical rigor, `dately` interprets phrases like “first five days of next month,”
-# “Q3 of last year,” and “April 3” — handling cardinal/ordinal resolution, anchored structures, and
-# ambiguous or implicit references with linguistic sensitivity.
+# Copyright (c) 2024-2026 DOYDL Technologies.
 #
-# The engine combines structured tokenization, symbolic transformation, and rule-based semantic
-# composition to support precision across tasks such as entity recognition, information extraction,
-# and temporal normalization in noisy or informal text.
-#
-# It guarantees invertibility, transparency, and cross-platform consistency, resolving platform-specific
-# formatting differences (e.g. Windows vs. Unix) while maintaining NLP-grade flexibility for English-language
-# temporal constructions.
-#
-# Whether embedded in intelligent agents, ETL pipelines, or legal/medical NLP systems, `dately` brings
-# clarity and structure to temporal meaning — bridging symbolic logic with real-world language.
-#
-# Copyright (c) 2024 by DOYDL Technologies. All rights reserved.
+# SPDX-License-Identifier: MIT
 #
 # Permission is hereby granted, free of charge, to any person obtaining a copy
-# of this software and associated documentation files (the “Software”), to deal
+# of this software and associated documentation files (the "Software"), to deal
 # in the Software without restriction, including without limitation the rights
 # to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
 # copies of the Software, and to permit persons to whom the Software is
@@ -32,7 +20,7 @@
 # The above copyright notice and this permission notice shall be included in all
 # copies or substantial portions of the Software.
 #
-# THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 # IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
 # FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
 # AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
@@ -118,23 +106,19 @@ class HTTPLite:
                     "Referer": "https://www.google.com",
                 }
             )
-            # Determine the OS from the User-Agent and update headers accordingly
             user_agent = self.session.headers["User-Agent"]
             os_name = find_os_in_user_agent(user_agent)
             self.session.headers.update({"Sec-Ch-Ua-Platform": os_name})
 
-            # Track requests for concurrency/delays
             self.last_request_time = None
             self.last_host = None
             self.code = None
             self.content_type = None
 
-            # Rate limit info
             self.rate_limit_limit = None
             self.rate_limit_remaining = None
             self.rate_limit_reset = None
 
-            # API key usage
             self.use_api_key = use_api_key
             self.default_key_type = default_key_type
             self.current_key_type = default_key_type
@@ -158,12 +142,10 @@ class HTTPLite:
         if not url_str:
             return None
         try:
-            # If it decodes cleanly, it was base64
             decoded = Shift.format.chr(url_str, "format")
             return decoded
         except Exception:
             logging.getLogger("dately").debug("Recovering from a failed operation", exc_info=True)
-            # Not valid base64, so just return original
             return url_str
 
     # ---------------------------
@@ -184,7 +166,6 @@ class HTTPLite:
             resp = self.session.get(url, timeout=10)
             resp.raise_for_status()
             data = resp.json()
-            # fetch the dict for current_key_type, fallback empty if missing
             keys = data.get(self.current_key_type, {})
             if not isinstance(keys, dict):
                 raise ValueError(f"Invalid API-key group: {self.current_key_type}")  # noqa: TRY004 - Preserve the existing ValueError API.
@@ -256,9 +237,10 @@ class HTTPLite:
 
     def random_delay(self, concurrent=False, delay_enabled=False):
         """
-        If delay_enabled, inject a random or minimal delay.
-        If concurrent is True => random 1-5s
-        Otherwise => ensure 3s gap from last request if same host.
+        Apply a delay when delay_enabled is true.
+
+        Concurrent requests wait a random one to five seconds. Nonconcurrent
+        requests to the same host are spaced by at least three seconds.
         """
         if not delay_enabled:
             return
@@ -266,7 +248,6 @@ class HTTPLite:
             delay = random.uniform(1, 5)
             time.sleep(delay)
         else:
-            # non-concurrent => ensure 3s gap for the same host
             if self.last_host and self.last_host == self.host and self.last_request_time is not None:
                 elapsed_time = time.time() - self.last_request_time
                 if elapsed_time < 3:
@@ -276,7 +257,7 @@ class HTTPLite:
 
     def shuffle_headers(self):
         """
-        Randomly shuffle the order of request headers for extra obfuscation.
+        Randomize request header order.
         """
         header_items = list(self.session.headers.items())
         random.shuffle(header_items)
@@ -337,26 +318,24 @@ class HTTPLite:
         timeout=15,
     ):
         """
-        :param params: dict of query params
-        :param concurrent: bool => indicates we might run multiple calls in threads
-        :param return_url: bool => if True, wrap response in [{url: response_data}]
-        :param delay_enabled: bool => if True, enforce random/min delay
+        Make a request and return the response in the requested format.
+
+        :param params: Query parameters.
+        :param concurrent: Use the concurrent-request delay policy.
+        :param return_url: Include the request URL with the response data.
+        :param delay_enabled: Apply the configured request delay.
         """
         params = dict(params or {})
         try:
-            # If not specifying format => default to 'html'
             if "format" not in params:
                 params["format"] = "json"
 
-            # Possibly shuffle headers each time
             self.shuffle_headers()
 
-            # If using API keys => put it in params
             if self.use_api_key and self._api_key_allowed_for_current_host():
                 api_key = self._get_random_key()
                 params[api_key_param_name] = api_key
 
-            # Actually make the request
             response = self.session.get(self.base_url, params=params, timeout=timeout)
             self.code = response.status_code
             self.content_type = response.headers.get("Content-Type")
@@ -365,21 +344,16 @@ class HTTPLite:
             if not response.from_cache:
                 self.random_delay(concurrent=concurrent, delay_enabled=delay_enabled)
 
-            # Raise if 4xx/5xx
             response.raise_for_status()
 
-            # Extract rate limit info if provided in headers
             self._extract_rate_limit_info(response.headers)
 
-            # Check if rate limit is used up
             if self.rate_limit_remaining is not None and self.rate_limit_remaining <= 0:
                 self._log_rate_limit_status()
                 return self._handle_rate_limit_exceeded(concurrent, return_url)
 
-            # Force JSON response handling
             response_data = {"response": response.json() if params["format"] == "json" else response.text}
 
-            # Return shapes
             if concurrent:
                 return response_data
             else:
@@ -449,7 +423,6 @@ class HTTPLite:
 
 
 # ---------------------------------------------------
-# The single global instance controlled by http_client
 # ---------------------------------------------------
 http_client = HTTPLite(
     base_url="https://api.timezonedb.com/v2.1/list-time-zone",

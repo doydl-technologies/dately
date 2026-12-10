@@ -1,29 +1,17 @@
 #
 # DOYDL's Temporal Parsing & Normalization Engine — dately
 #
-# The `dately` module is a deterministic engine for parsing, resolving, and normalizing
-# temporal expressions across both natural and symbolic language contexts — built for NLP
-# workflows, cross-platform date handling, and fine-grained temporal reasoning.
+# A deterministic engine for parsing, resolving, and normalizing
+# natural and symbolic temporal expressions through structured
+# tokenization, grammatical analysis, and rule-based semantic
+# composition.
 #
-# Designed with formal grammatical rigor, `dately` interprets phrases like “first five days of next month,”
-# “Q3 of last year,” and “April 3” — handling cardinal/ordinal resolution, anchored structures, and
-# ambiguous or implicit references with linguistic sensitivity.
+# Copyright (c) 2024-2026 DOYDL Technologies.
 #
-# The engine combines structured tokenization, symbolic transformation, and rule-based semantic
-# composition to support precision across tasks such as entity recognition, information extraction,
-# and temporal normalization in noisy or informal text.
-#
-# It guarantees invertibility, transparency, and cross-platform consistency, resolving platform-specific
-# formatting differences (e.g. Windows vs. Unix) while maintaining NLP-grade flexibility for English-language
-# temporal constructions.
-#
-# Whether embedded in intelligent agents, ETL pipelines, or legal/medical NLP systems, `dately` brings
-# clarity and structure to temporal meaning — bridging symbolic logic with real-world language.
-#
-# Copyright (c) 2024 by DOYDL Technologies. All rights reserved.
+# SPDX-License-Identifier: MIT
 #
 # Permission is hereby granted, free of charge, to any person obtaining a copy
-# of this software and associated documentation files (the “Software”), to deal
+# of this software and associated documentation files (the "Software"), to deal
 # in the Software without restriction, including without limitation the rights
 # to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
 # copies of the Software, and to permit persons to whom the Software is
@@ -32,7 +20,7 @@
 # The above copyright notice and this permission notice shall be included in all
 # copies or substantial portions of the Software.
 #
-# THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 # IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
 # FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
 # AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
@@ -42,44 +30,10 @@
 #
 
 """
-Understanding the Module
-────────────────────────────────────────────────────
-This module handles structural normalization, grammatical rewriting, and
-morphological harmonization for temporal expressions. It acts as a bridge
-between raw, user-generated language and the stricter requirements of
-downstream parsing and classification systems.
+Normalize and tokenize English temporal expressions for parsing.
 
-Rather than just correcting spelling, it focuses on shaping temporal phrases
-into canonical, well-formed forms — suitable for syntactic structure validation,
-semantic resolution, and execution in calendrical or timeline systems.
-
-Role in the NLP Pipeline
-────────────────────────────────────────────────────
-This module sits between surface-level fuzzy correction and the structural
-parsing layer. It receives cleaned-up user input and prepares it by enforcing
-consistency in modifiers, number forms, and syntactic patterns.
-
-It is typically invoked before structure validation, enabling
-higher-confidence recognition of containment, anchoring, intersection,
-and relative forms.
-
-Core Focus
-────────────────────────────────────────────────────
-- Normalize modifiers (e.g. "this past" → "last")
-- Collapse and unify prepositional phrases ("in" → "of")
-- Singularize and pluralize temporal units contextually
-- Convert ordinal/cardinal phrases to numeric form
-- Merge multi-token dates (e.g., "july 4 2022") into unified forms
-- Remove or insert implicit temporal anchors ("this", "the", etc.)
-- Provide structured tokenization logic that reflects real-world date semantics
-
-Note
-────────────────────────────────────────────────────
-This module does not classify or validate structural patterns.
-It enables them by standardizing expressions for later processing.
-It is tightly coupled with `LexicalFuzzer` (for spelling correction)
-and `numbers` (for numeric normalization), and acts as a foundation
-for structure recognition and semantic evaluation downstream.
+Preserve date fragments, normalize number words and unit inflections, and
+standardize the grammar markers used by the structural validators.
 """
 
 import functools
@@ -95,10 +49,6 @@ from .arithmetic import numbers, timeline
 from .string_similarity.spell_correction import LexicalFuzzer
 
 
-# CONVERT WORDS BETWEEN SINGULAR AND PLURAL FORMS
-# ────────────────────────────────────────────────────────────────────────────
-# The TemporalInflection class provides methods for handling pluralization and singularization of
-# time-related words such as months, seasons, quarters, and days of the week.
 class TemporalInflection:
     """
     A utility class for handling singular and plural transformations of various time-related terms.
@@ -115,7 +65,6 @@ class TemporalInflection:
     ):
         self.plural_to_singular = {}
 
-        # Build up a reverse lookup map for known plural forms
         self._load_canonical_plural_map(months)
         self._load_canonical_plural_map(days)
         self._load_canonical_plural_map(seasons)
@@ -232,21 +181,20 @@ class TemporalInflection:
             return word[:-2]
         return word
 
-    # Singularization Interfaces
     # -----------------------------
     def singularize(self, valid_input):
-        if isinstance(valid_input, str):  # Case 1: String input
+        if isinstance(valid_input, str):
             singular = self._singularize_word(valid_input)
             return singular
-        elif isinstance(valid_input, set):  # Case 2: Set input
+        elif isinstance(valid_input, set):
             return {self._singularize_word(item) for item in valid_input}
-        elif isinstance(valid_input, dict):  # Case 3: Dictionary input
+        elif isinstance(valid_input, dict):
             result = {}
             for key, value in valid_input.items():
                 singular = self._singularize_word(value)
                 result[key.lower()] = singular
             return result
-        elif isinstance(valid_input, list):  # Case 4: List input
+        elif isinstance(valid_input, list):
             return [self._singularize_word(item) for item in valid_input]
         else:
             raise TypeError("Input must be a string, dictionary, or set")
@@ -260,14 +208,13 @@ class TemporalInflection:
         singular_words = self.singularize(words)
         return " ".join(singular_words)
 
-    # Pluralization Interfaces
     # -----------------------------
     def pluralize(self, valid_input):
-        if isinstance(valid_input, str):  # Case 1: String input
+        if isinstance(valid_input, str):
             plural = self._pluralize_word(valid_input)
             self.plural_to_singular[plural.lower()] = valid_input.lower()
             return plural.lower()
-        elif isinstance(valid_input, dict):  # Case 2: Dictionary input
+        elif isinstance(valid_input, dict):
             result = {}
             for key, value in valid_input.items():
                 plural_value = self._pluralize_word(value)
@@ -276,14 +223,14 @@ class TemporalInflection:
                 self.plural_to_singular[plural_lower] = value.lower()
                 result[key_lower] = plural_lower
             return result
-        elif isinstance(valid_input, set):  # Case 3: Set input
+        elif isinstance(valid_input, set):
             plural_set = set()
             for item in valid_input:
                 plural_item = self._pluralize_word(item)
                 self.plural_to_singular[plural_item.lower()] = item.lower()
                 plural_set.add(plural_item.lower())
             return plural_set
-        elif isinstance(valid_input, list):  # Case 4: List input
+        elif isinstance(valid_input, list):
             plural_list = []
             for item in valid_input:
                 plural_item = self._pluralize_word(item)
@@ -306,15 +253,6 @@ class TemporalInflection:
         return ["singularize_phrase", "pluralize", "singularize", "pluralize_phrase", "remove_possessive_ownership"]
 
 
-# EXPRESSION TOKENIZATION FOR TEMPORAL PHRASES
-# ────────────────────────────────────────────────────────────────────────────
-# The Expression class provides flexible parsing for temporal expressions that
-# may be passed as strings or lists. It normalizes input, applies custom
-# tokenization logic for partial dates (e.g., "july 4 2022"), and supports
-# optional merging of year tokens.
-#
-# The accompanying @expr decorator automatically wraps function arguments
-# so that downstream logic can always assume a consistent Expression interface.
 class Expression:
     """
     Class for expressions that can be initialized
@@ -323,9 +261,9 @@ class Expression:
     """
 
     def __init__(self, value):
-        self.original_type = type(value)  # Store the original type
+        self.original_type = type(value)
         if isinstance(value, list):
-            self.raw = " ".join(str(x) for x in value)  # Convert list input to a single string.
+            self.raw = " ".join(str(x) for x in value)
         elif isinstance(value, str):
             self.raw = " ".join(value.split())
         else:
@@ -513,12 +451,6 @@ def expr(func):
     return wrapper
 
 
-# NORMALIZE TEMPORAL PHRASES AND TOKEN SEQUENCES
-# ────────────────────────────────────────────────────────────────────────────
-# The TemporalPhraseEngine class provides methods for cleaning, standardizing,
-# and transforming temporal expressions prior to parsing. It includes support
-# for article removal, token correction, prefix replacement, and structural
-# normalization of phrases involving quarters, modifiers, and ambiguous patterns.
 class TemporalPhraseEngine:
     """
     A utility class for standardizing and preprocessing natural language temporal expressions.
@@ -536,10 +468,10 @@ class TemporalPhraseEngine:
         self.temporal_inflect = TemporalInflection()
         self.numbers = numbers()
         self.quantifier_ranges = {
-            "couple": (2, 2),  # Always 2
-            "few": (3, 5),  # Randomly choose between 3 and 5
-            "several": (6, 9),  # Randomly choose between 6 and 9
-            "many": (10, 15),  # Randomly choose between 10 and 15
+            "couple": (2, 2),
+            "few": (3, 5),
+            "several": (6, 9),
+            "many": (10, 15),
         }
         self.ordinal_words_set = self._ordinal_set(vocab=list(LexicalFuzzer.vocabulary))
         self.ordinal_numbers_set = {
@@ -632,9 +564,9 @@ class TemporalPhraseEngine:
                         original_length = len(original_tokens)
                         if (
                             tokens[i : i + original_length] == original_tokens
-                        ):  # Check if the slice of tokens matches the original_tokens
-                            tokens[i : i + original_length] = [replacement]  # Replace the entire phrase
-                            i += original_length - 1  # Adjust index to skip replaced tokens
+                        ):  # Require exact token boundaries for multiword replacements.
+                            tokens[i : i + original_length] = [replacement]
+                            i += original_length - 1
                             break
                     i += 1
             if return_tokens:
@@ -681,7 +613,7 @@ class TemporalPhraseEngine:
                 if token in self.parent.quantifier_ranges:
                     low, high = self.parent.quantifier_ranges[token]
                     tokens[idx] = str(random.randint(low, high))
-                    break  # Only replace the first matching token
+                    break
             return tokens if return_tokens else " ".join(tokens)
 
         @expr
@@ -708,7 +640,7 @@ class TemporalPhraseEngine:
                 if self.parent.is_partial_date(token):
                     try:
                         monthname, daytype = token.split()  # Expected format: "Month Day", e.g., "July 11"
-                        if daytype:  # Check what format day number is in
+                        if daytype:
                             if self.parent.numbers.num_type(daytype) == "ordinalWord":
                                 converted_number = self.parent.numbers.to_type(daytype, "ordinalNumber")
                             elif self.parent.numbers.num_type(daytype) == "cardinalWord":
@@ -835,7 +767,6 @@ class TemporalPhraseEngine:
 
             valid_units = {"week", "weeks", "month", "months", "year", "years", "quarter", "quarters"}
 
-            # Detect original type
             input_is_str = isinstance(expression, str)
             tokens = expression.tokenize()
 
@@ -882,7 +813,7 @@ class TemporalPhraseEngine:
                 | set(timeline.quarters.keys())
             )
 
-            # Excluding `day` preserves the `of` required by resolver rule 6.
+            # Preserve "of" after "day" for containment expressions such as "last day of April".
             TIME_UNITS = {"week", "month", "quarter", "season", "year"}
             DIRECTIONS = {"this", "next", "last", "previous"}
             DAYS = set(timeline.days.index.keys())
@@ -894,23 +825,18 @@ class TemporalPhraseEngine:
                     prev_tok = tokens[i - 1].lower()
                     next_tok = tokens[i + 1].lower()
 
-                    # 1)  last <time-unit> of <scope>
                     if prev_tok in TIME_UNITS and next_tok in PERIODS:
                         i += 1
                         continue
 
-                    # 2)  <time-unit> of <direction>
                     if prev_tok in TIME_UNITS and next_tok in DIRECTIONS:
                         i += 1
                         continue
 
-                    # 3)
                     if prev_tok in DAYS and next_tok in DIRECTIONS:
                         i += 1
                         continue
 
-                    # Preserve `of` after `day` for resolver rule 6.
-                # default – keep token
                 keep.append(tokens[i])
                 i += 1
             return keep if return_tokens else " ".join(keep)
@@ -962,7 +888,7 @@ class TemporalPhraseEngine:
                 str or list: The modified phrase or tokens with the specified article removed.
             """
             if isinstance(expression, list):
-                expression = " ".join(expression)  # Convert list of tokens to a single string for processing
+                expression = " ".join(expression)
 
             if article_type in ["definite", "the"]:
                 if only_ordinal:
@@ -979,10 +905,10 @@ class TemporalPhraseEngine:
             elif article_type in ["indefinite", "a"]:
                 modified_expression = re.sub(r"^a\s+", "", expression, flags=re.IGNORECASE)
             else:
-                modified_expression = expression  # Return original if article_type does not match any known types
+                modified_expression = expression
             if return_tokens:
-                return modified_expression.split()  # Return as list of tokens
-            return modified_expression  # Return as a single string
+                return modified_expression.split()
+            return modified_expression
 
         @expr
         def partial_date_year(self, expression, return_tokens=False):
@@ -1094,7 +1020,7 @@ class TemporalPhraseEngine:
                 elif isinstance(token_index, tuple):
                     start, end = token_index
                     if start < 0 or end >= len(tokens) or start > end:
-                        return False  # Avoid raising an IndexError; just return False
+                        return False
                     return check_subsequence(tokens[start : end + 1])
             else:
                 return check_subsequence(tokens)
@@ -1336,17 +1262,14 @@ class TemporalPhraseEngine:
         Returns:
             list of str or None: The tokenized and standardized phrase.
         """
-        # Clean extra spaces.
         phrase = " ".join(phrase.split())
 
-        # Spell-correct tokens using LexicalFuzzer's hybrid approach.
         phrase_tokens = LexicalFuzzer.hybrid_correction(phrase)
         if not phrase_tokens:
             return None
 
         phrase = " ".join(phrase_tokens)
 
-        # Normalize quarter references.
         phrase = self.sub.any(
             phrase,
             replacements={k: v for k, v in timeline.quarters.items() if k != v},
@@ -1354,7 +1277,6 @@ class TemporalPhraseEngine:
             return_tokens=False,
         )
 
-        # Handle article removal.
         if remove_article:
             if isinstance(remove_article, str):
                 remove_article = [remove_article]
@@ -1403,7 +1325,6 @@ class TemporalPhraseEngine:
         return sorted(set(default_attrs + public_attrs))
 
 
-# Instantiate the TemporalPhraseEngine class.
 PhraseEngine = TemporalPhraseEngine()
 
 

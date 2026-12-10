@@ -1,29 +1,17 @@
 #
 # DOYDL's Temporal Parsing & Normalization Engine — dately
 #
-# The `dately` module is a deterministic engine for parsing, resolving, and normalizing
-# temporal expressions across both natural and symbolic language contexts — built for NLP
-# workflows, cross-platform date handling, and fine-grained temporal reasoning.
+# A deterministic engine for parsing, resolving, and normalizing
+# natural and symbolic temporal expressions through structured
+# tokenization, grammatical analysis, and rule-based semantic
+# composition.
 #
-# Designed with formal grammatical rigor, `dately` interprets phrases like “first five days of next month,”
-# “Q3 of last year,” and “April 3” — handling cardinal/ordinal resolution, anchored structures, and
-# ambiguous or implicit references with linguistic sensitivity.
+# Copyright (c) 2024-2026 DOYDL Technologies.
 #
-# The engine combines structured tokenization, symbolic transformation, and rule-based semantic
-# composition to support precision across tasks such as entity recognition, information extraction,
-# and temporal normalization in noisy or informal text.
-#
-# It guarantees invertibility, transparency, and cross-platform consistency, resolving platform-specific
-# formatting differences (e.g. Windows vs. Unix) while maintaining NLP-grade flexibility for English-language
-# temporal constructions.
-#
-# Whether embedded in intelligent agents, ETL pipelines, or legal/medical NLP systems, `dately` brings
-# clarity and structure to temporal meaning — bridging symbolic logic with real-world language.
-#
-# Copyright (c) 2024 by DOYDL Technologies. All rights reserved.
+# SPDX-License-Identifier: MIT
 #
 # Permission is hereby granted, free of charge, to any person obtaining a copy
-# of this software and associated documentation files (the “Software”), to deal
+# of this software and associated documentation files (the "Software"), to deal
 # in the Software without restriction, including without limitation the rights
 # to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
 # copies of the Software, and to permit persons to whom the Software is
@@ -32,7 +20,7 @@
 # The above copyright notice and this permission notice shall be included in all
 # copies or substantial portions of the Software.
 #
-# THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 # IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
 # FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
 # AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
@@ -42,45 +30,26 @@
 #
 
 """
-Understanding the Module
-────────────────────────────────────────────────────
-This module implements a high-level parser for interpreting natural-language
-temporal phrases and converting them into concrete `date` or `(start, end)` ranges.
-It supports a wide range of linguistic forms, including anchored periods,
-quantified spans, ordinal references, and relative modifiers (e.g., "3 Fridays ago").
+Resolve natural-language date expressions and calendar ranges.
 
-Its core engine, `RelativeDateResolver`, is complemented by normalization logic,
-semantic guards, and syntactic validation layers to enable precise calendar resolution.
-
-Role in the NLP Pipeline:
-────────────────────────────────────────────────────
-This module acts as the semantic executor in the temporal NLP stack.
-It consumes already-tokenized, partially-normalized input and computes
-a concrete temporal resolution. It is invoked after structure validation,
-and integrates with the rest of the pipeline by exposing a callable interface
-via `parse_temporal()`.
-
-It also includes `_auditor`, a structured diagnostic utility that enforces
-semantic well-formedness before resolution (e.g., "55th day of week" → invalid).
-
-Core Focus:
-────────────────────────────────────────────────────
-- Interpret structured and unstructured temporal expressions
-- Handle "this/next/last" logic and their hierarchical scopes
-- Support expressions like "first 5 days of next month"
-- Evaluate semantic plausibility (e.g. range sizes, ordinal containment)
-- Serve as the front-facing computation engine for relative temporal inference
+parse_temporal normalizes input and applies vocabulary, structural, and
+semantic checks before the resolver evaluates tokenized expressions.
+Business-day and fiscal expressions have dedicated calendar rules.
 """
 
 import calendar
 import logging
 import re
+from contextlib import contextmanager
+from contextvars import ContextVar
 from copy import deepcopy
 from datetime import date as d
 from datetime import datetime as dt
 from datetime import timedelta as td
 
+from ._datetime_scan import DateTimeScan, _date_directives, _is_explicit_numeric_date, _parse_input_date
 from ._holiday import HolidayLookupError
+from ._parse_settings import DateParseError, _resolve_settings
 from .dt_nlp.arithmetic import timeline
 from .dt_nlp.business_calendar import DEFAULT_BUSINESS_CALENDAR
 from .dt_nlp.calendar_expressions import parse_calendar_expression
@@ -93,22 +62,15 @@ from .dt_nlp.semantic_validation.unit_bounds import validate_bounds, validate_ra
 from .dt_nlp.syntactic_validation.structure_validator import validate_temporal_structure
 from .dt_nlp.temporal_preprocessing import PhraseEngine
 
-# ***************************************************************
-# Debug / development switch
-#     • False (default)  → full validation & auditing
-#     • True             → bypass structure + semantic auditing
-# ***************************************************************
+# Disable structural and semantic validation for debugging.
 DEBUGGER = False
 
 
 class RelativeDateResolver:
-    """
-    A class for computing results of date-related expressions.
-    """
+    """Evaluate normalized relative and scoped calendar expressions."""
 
-    # Initialization & Settings
-    # ─────────────────────────────
     def __init__(self, week_start="sunday"):
+        self._active_reference = ContextVar("dately_temporal_reference", default=None)
         self.reference_date = d.today()
         self.Days = {
             k.lower(): v
@@ -118,17 +80,27 @@ class RelativeDateResolver:
         self.Seasons = {k: v.lower() for k, v in timeline.seasons.items()}
         self.Quarters = {k: v.lower() for k, v in timeline.quarters.items() if k == v}
         self.TimeUnits = timeline.time_units.union({"weekend"})
-        self.SeasonsOrdered = [f for f in timeline.seasons.info]  # ["winter", "spring", "summer", "fall"]
-        self.QuartersOrdered = timeline.quarters.list  # ["q1", "q2", "q3", "q4"]
+        self.SeasonsOrdered = [f for f in timeline.seasons.info]
+        self.QuartersOrdered = timeline.quarters.list
         self._ORDINAL_RE = re.compile(r"^(\d+)(st|nd|rd|th)$")
 
-        # Core settings
         self.week_start = self._normalize_week_start(week_start)
         self.immediate_relative_days = {
             "yesterday": lambda ref: ref - td(days=1),
             "today": lambda ref: ref,
             "tomorrow": lambda ref: ref + td(days=1),
         }
+
+    @property
+    def reference_date(self):
+        return self._active_reference.get() or self._default_reference_date
+
+    @reference_date.setter
+    def reference_date(self, value):
+        if self._active_reference.get() is None:
+            self._default_reference_date = value
+        else:
+            self._active_reference.set(value)
 
     def _normalize_week_start(self, value):
         val = str(value).strip().lower()
@@ -313,7 +285,6 @@ class RelativeDateResolver:
                 return None
             return (start, end)
 
-    # Arithmetic Fallback Handler
     # -------------------------------------------------------
     def _compute_arithmetic(self, tokens):
         direction = None
@@ -332,11 +303,9 @@ class RelativeDateResolver:
         if time_unit not in self.TimeUnits:
             return None
 
-        # Default to "this" if no direction is given
         if direction is None:
             direction = "this"
 
-        # Normalize quantity based on direction
         if direction in ["last", "previous"]:
             quantity = -abs(quantity)
         elif direction == "next":
@@ -346,7 +315,6 @@ class RelativeDateResolver:
 
         base = self.reference_date
 
-        # Handle time units
         if time_unit == "day":
             result = self._add_days(base, quantity)
 
@@ -370,7 +338,7 @@ class RelativeDateResolver:
                     cursor = week_start - td(days=1)
                 return results if len(results) > 1 else results[0]
 
-            else:  # "this"
+            else:
                 week_start = self._add_weeks(base, 0)
                 week_end = week_start + td(days=6)
                 return (week_start, week_end)
@@ -406,7 +374,6 @@ class RelativeDateResolver:
         return result
 
     # --------------------------------------------
-    # Main Entry Point
     # --------------------------------------------
     def compute(self, tokens):
         """
@@ -474,54 +441,12 @@ class RelativeDateResolver:
                 return (start, midpoint)
             return (midpoint + td(days=1), end)
 
-        # ------------------------------------------------------------------
-        # 0) Normalize Implicit Forward Time Expressions
-        # ------------------------------------------------------------------
-        # Handles cases where the user writes a bare quantified time span like:
-        #     ["6", "months"]
-        #     ["3", "weeks"]
-        #     ["1", "year"]
-        #
-        # Treat these forms as forward-looking by default:
-        #     ["next", "6", "months"]
-        #
-        # Why:
-        #   - Makes the syntax compatible with arithmetic logic downstream,
-        #     which expects a direction token ("next", "last", etc.)
-        #   - Prevents ambiguity and ensures consistent temporal anchoring
-        #
-        # Note:
-        #   - This only applies if the phrase is exactly two tokens long
-        #     AND the first token is a digit AND the second is a known time unit.
-        #   - It's a syntactic patch for informal shorthand expressions.
+        # Treat a bare quantified duration such as "6 months" as forward-looking.
         if len(tokens) == 2 and tokens[0].isdigit() and tokens[1] in self.TimeUnits:
             tokens = ["next"] + tokens
 
-        # ------------------------------------------------------------------
-        # 1) Handle Nested “Ago” Modifiers with Anchor Adjustment
-        # ------------------------------------------------------------------
-        # This block looks for extended forms of "ago" expressions, such as:
-        #     ["3", "days", "ago"]
-        #     ["2", "weeks", "ago", "starting", "from", ...]
-        #
-        # Specifically, it handles cases where the "ago" portion affects only
-        # part of the phrase and must be computed first to adjust the reference date.
-        #
-        # Example:
-        #     ["3", "weeks", "ago", "first", "Monday"]
-        #     → Step 1: shift reference date back by 3 weeks
-        #     → Step 2: evaluate ["first", "Monday"] from the new anchor
-        #
-        # This design enables layered semantics, where "ago" is treated as a
-        # modifier for the **base time**, not the entire phrase.
-        #
-        # Logic:
-        #   - Find the "ago" token
-        #   - If preceded by [<digit>, <unit>] and unit is a recognized time unit,
-        #     compute the offset and shift the `reference_date`
-        #   - Then evaluate the remaining leading tokens (if any) from the new anchor
-        #   - Temporarily mutate the internal state (`self.reference_date`)
-        #     to enable chained evaluations, then restore it afterward
+        # Resolve a nested "ago" offset before interpreting the remaining expression
+        # against the shifted reference date.
         if "ago" in tokens:
             try:
                 idx_ago = tokens.index("ago")
@@ -547,80 +472,33 @@ class RelativeDateResolver:
                         if shifted_date:
                             remaining_tokens = tokens[: idx_ago - 2]
 
-                            # IF NO leftover tokens => just return shifted date
                             if not remaining_tokens:
                                 return shifted_date
 
                             # Parse remaining tokens against the shifted reference date.
                             old_ref = self.reference_date
                             self.reference_date = shifted_date
-                            result = self.compute(remaining_tokens)
-                            self.reference_date = old_ref
-                            return result
+                            try:
+                                return self.compute(remaining_tokens)
+                            finally:
+                                self.reference_date = old_ref
             except Exception:
                 logging.getLogger("dately").debug("Recovering from a failed operation", exc_info=True)
 
-        # ------------------------------------------------------------------
-        # 2) Basic “X Units Ago” Parsing
-        # ------------------------------------------------------------------
-        # Handles minimal expressions like: ["3", "days", "ago"]
-        #
-        # These are direct and require no reanchoring or nested scopes.
-        # If pattern matches:
-        #   • token[0] must be a number → quantity
-        #   • token[1] must be a valid time unit (e.g. day, week, month)
-        #   • token[2] must be "ago"
-        #
-        # It computes the offset backward from today using _compute_ago_expression()
-        #
-        # Example:
-        #     ["5", "days", "ago"] → today - 5 days
-        #
-        # Note: This branch runs after the extended AGO handler (step 1),
-        # and acts as a simpler fallback.
+        # Fall back to a direct offset for a simple phrase such as "3 days ago".
         if "ago" in tokens and len(tokens) == 3 and tokens[0].isdigit() and tokens[2] == "ago":
             quantity = int(tokens[0])
             subunit = tokens[1]
             return _compute_ago_expression(quantity, subunit)
 
-        # ------------------------------------------------------------------
-        # 3) Resolve Single-Token Relative Days (e.g., Today, Tomorrow)
-        # ------------------------------------------------------------------
-        # Captures one-word expressions that refer to self-evident relative dates.
-        #
-        # These tokens are stored in `self.immediate_relative_days`, which maps:
-        #   "today"    → reference_date
-        #   "tomorrow" → reference_date + 1 day
-        #   "yesterday"→ reference_date - 1 day
-        #
-        # This is the simplest path: a 1-token phrase that requires no range
-        # analysis or deeper structural logic.
-        #
-        # Example:
-        #     ["today"] → returns today’s date as `datetime.date`
+        # Resolve "today", "tomorrow", and "yesterday" against the active reference date.
         if len(tokens) == 1:
             word = tokens[0]
             if word in self.immediate_relative_days:
                 return self.immediate_relative_days[word](self.reference_date)
 
-        # ------------------------------------------------------------------
-        # 4) Ordinal Subunit Range Within Scoped Period
-        # ------------------------------------------------------------------
-        # Captures phrases like “1st 5 days of next month” where:
-        #     - an ordinal rank is applied (e.g., 1st, 2nd, last, middle)
-        #     - to a quantity of a unit (e.g., 5 days)
-        #     - within a directional scope (e.g., next month)
-        #
-        # These phrases mean: “the first N <subunit>s inside the specified scope”
-        # and return a slice from a list of subunit groupings inside the scope.
-        #
-        # Example:
-        #     ["1st", "5", "day", "next", "month"] → May 1–5
-        #
-        # This also supports:
-        #     - ["last", "2", "week", "this", "year"]
-        #     - ["middle", "3", "day", "next", "week"]
-        #     - ["2nd", "1", "month", "next", "quarter"]
+        # Select a slice of subunit groups by ordinal or position, as in
+        # "first 5 days of next month" or "middle 3 days of next week".
         if (
             len(tokens) == 5
             and self._is_ordinal(tokens[0])
@@ -644,58 +522,24 @@ class RelativeDateResolver:
 
             return _first_last_middle_n_subunits_in_range(ordinal_pos, quantity, subunit, r_start, r_end)
 
-        # ------------------------------------------------------------------
-        # 5) Nth Subunit Inside a Temporal Scope
-        # ------------------------------------------------------------------
-        # Handles expressions like “2nd Friday next month” or “3 day this week”.
-        #
-        # Pattern:
-        #     [ordinal_or_digit, subunit, direction, scope]
-        #
-        # This structure is interpreted as: “Find the Nth <subunit> in the specified scope”.
-        # It works whether N is written as a digit ("3") or ordinal ("3rd").
-        #
-        # Examples:
-        #     ["2nd", "friday", "next", "month"] → 2nd Friday of next month
-        #     ["3", "day", "this", "week"]       → 3rd day of this week
-        #
-        # Returns a date or subunit range based on its position within the computed scope.
+        # Select one subunit by index within a period, as in "second Friday next month".
         if len(tokens) == 4:
             qty_tok, subunit, direction, scope = tokens
             if direction in ["this", "next", "last"] and (qty_tok.isdigit() or self._is_ordinal(qty_tok)):
                 quantity = int(qty_tok) if qty_tok.isdigit() else self._ordinal_value(qty_tok)
                 return _compute_ordinal_expression(quantity, subunit.lower(), direction.lower(), scope.lower())
 
-        # ------------------------------------------------------------------
-        # 6) Positional Subunit Selection Within a Named Period
-        # ------------------------------------------------------------------
-        # Resolves expressions that ask for a positional segment of subunits
-        # within a directional named period, such as:
-        #     • "start week last month"
-        #     • "middle day next season"
-        #
-        # Pattern:
-        #     [position, subunit, direction, scope]
-        #
-        # Semantics:
-        #     - Compute the full range of the [direction, scope] (e.g., "last month")
-        #     - Slice all occurrences of <subunit> within that range (e.g., weeks)
-        #     - Return the one located at the specified <position>:
-        #           - "start"  → first match
-        #           - "middle" → center match
-        #           - "end"    → last match
-        #
-        # This is useful for phrases like "start of the week in last month" → first week inside last month.
+        # Select the first, middle, or final matching subunit within a named period.
         if (
             len(tokens) == 4
             and tokens[0] in ["start", "middle", "end"]
             and tokens[1] in self.TimeUnits
             and tokens[2] in ["this", "next", "last"]
         ):
-            position = tokens[0]  # start / middle / end
-            subunit = tokens[1]  # day / week / month / …
-            direction = tokens[2]  # this / next / last
-            scope = tokens[3]  # month / year / summer …
+            position = tokens[0]
+            subunit = tokens[1]
+            direction = tokens[2]
+            scope = tokens[3]
 
             scope_range = self.compute([direction, scope])
             if not scope_range:
@@ -707,26 +551,7 @@ class RelativeDateResolver:
 
             return _range_position_within_scope(position, subunit, r_start, r_end)
 
-        # ------------------------------------------------------------------
-        # 7) Resolve “Last X of Y” Constructs
-        # ------------------------------------------------------------------
-        # Handles phrases that describe the final occurrence of a subunit within
-        # a larger temporal scope, such as:
-        #     • "last day of April"
-        #     • "last Monday of this month"
-        #
-        # Pattern logic:
-        #     - Must match: ["last", <subunit>, "of", ...]
-        #     - Extract the scope tokens after "of" (e.g., ["april"])
-        #     - Recursively compute the date range for that scope
-        #
-        # Resolution:
-        #     - Once the range is known (e.g., April 1–30),
-        #       locate the final instance of <subunit> within it
-        #       using `_compute_final_subunit_in_range`.
-        #
-        # Example:
-        #     ["last", "Monday", "of", "April"] → April 28 (if that's the last Monday)
+        # Resolve the scope recursively for a final occurrence such as "last Monday of April".
         if "last" in tokens and "of" in tokens:
             idx_last = tokens.index("last")
             idx_of = tokens.index("of")
@@ -741,55 +566,11 @@ class RelativeDateResolver:
                     return _compute_final_subunit_in_range(subunit, r_start, r_end)
                 return None
 
-        # ------------------------------------------------------------------
-        # 8) Parse Anchored Expressions Using “Starting From”
-        # ------------------------------------------------------------------
-        # Handles temporal expressions that explicitly define a custom anchor point
-        # from which a time span begins. These take the form:
-        #     • "next 6 months starting from April 1"
-        #     • "3 weekends starting from next Saturday"
-        #
-        # Pattern:
-        #     - Must include both "starting" and "from"
-        #     - The left of "starting" is the outer time expression (e.g., "next 6 months")
-        #     - The right of "from" is the custom start date (e.g., "April 1")
-        #
-        # Resolution steps:
-        #     1. Parse the anchor date using `_compute_starting_point()`
-        #     2. Temporarily override the resolver’s reference date
-        #     3. Recompute the outer time expression from that reference
-        #     4. Reanchor the resulting date/range to begin from the original "from" date
-        #
-        # Example:
-        #     ["next", "6", "months", "starting", "from", "april", "1"]
-        #     → returns (2025-04-01, 2025-09-30)
+        # Resolve the outer phrase against its "starting from" date, then align the result to that anchor.
         if "starting" in tokens and "from" in tokens:
             return _compute_starting_from_expression(tokens)
 
-        # ------------------------------------------------------------------
-        # 9) Unit-Aligned Date Ranges (e.g., Week of April 3)
-        # ------------------------------------------------------------------
-        # Handles simple expressions that describe a calendar unit anchored to a
-        # specific date-like token, such as:
-        #     • "week of April 3"
-        #     • "month of July"
-        #     • "quarter of April 5"
-        #
-        # Pattern:
-        #     - Exactly 3 tokens: [<unit>, "of", <date-part>]
-        #     - <unit> is one of: "week", "month", "quarter", "season"
-        #     - <date-part> can be a month name, month+day combo, etc.
-        #
-        # Resolution:
-        #     - The `date_candidate` is parsed from the final token(s)
-        #     - The <unit> is then aligned to that reference:
-        #         "week"     → 7-day span starting that week
-        #         "month"    → full calendar month containing the date
-        #         "quarter"  → quarter that contains the date
-        #         "season"   → season that contains the date
-        #
-        # Example:
-        #     ["month", "of", "july"] → (2025-07-01, 2025-07-31)
+        # Align the anchor to its enclosing calendar unit, as in "week of April 3".
         if len(tokens) == 3 and tokens[1] == "of":
             unit = tokens[0]
             date_str = " ".join(tokens[2:])
@@ -814,30 +595,7 @@ class RelativeDateResolver:
                     info = timeline.adj_seasons(season=season, year=yr, include_year=True)
                     return (dt.strptime(info["start"], "%m/%d/%Y").date(), dt.strptime(info["end"], "%m/%d/%Y").date())
 
-        # ------------------------------------------------------------------
-        # 10) Scoped Quantity of Subunits Within a Named Period
-        # ------------------------------------------------------------------
-        # Resolves expressions that specify *how many* of a subunit to pull from
-        # a broader named time span.
-        #
-        # Pattern:
-        #     [direction, quantity, subunit, scope_direction, named_period]
-        #     → e.g., ["next", "5", "days", "this", "month"]
-        #
-        # Meaning:
-        #     → "Give me the *next 5 days* within *this month*"
-        #     → "Take the given quantity of subunits from a scoped range"
-        #
-        # Components:
-        #     • direction       – next / last (defines pull direction inside range)
-        #     • quantity        – number of subunits to retrieve
-        #     • subunit         – day, week, etc.
-        #     • scope_direction – this / next / last (defines the range window)
-        #     • named_period    – month / season / quarter / year / etc.
-        #
-        # Example:
-        #     ["last", "2", "weeks", "next", "season"]
-        #     → Pull the last 2 weeks of next season
+        # Select a fixed number of subunits from a scoped range, as in "last 2 weeks of next season".
         if (
             len(tokens) == 5
             and tokens[0] in ["next", "last"]
@@ -853,52 +611,14 @@ class RelativeDateResolver:
                 direction, quantity, subunit, scope_direction, named_period
             )
 
-        # ------------------------------------------------------------------
-        # 11) Position-Based Lookup Within a Time Unit
-        # ------------------------------------------------------------------
-        # Captures expressions that refer to the *position* within a larger temporal unit.
-        #
-        # Pattern:
-        #     [position, direction, time_unit]
-        #     → e.g., ["start", "next", "month"]
-        #
-        # Meaning:
-        #     → "Give me the beginning of next month"
-        #
-        # Components:
-        #     • position   – start / middle / end
-        #     • direction  – this / next / last
-        #     • time_unit  – day / week / month / quarter / year / season
-        #
-        # This returns either the first subunit (start), the midpoint (middle),
-        # or the final subunit (end) of the resolved range.
+        # Return the start, midpoint, or end of a period, as in "start of next month".
         if len(tokens) == 3 and tokens[0] in ["start", "middle", "end"] and tokens[1] in ["this", "next", "last"]:
             position = tokens[0]
             direction = tokens[1]
             time_unit_str = tokens[2]
             return _compute_range_position(position, direction, time_unit_str)
 
-        # ------------------------------------------------------------------
-        # 12) Named Unit Within Larger Scoped Unit
-        # ------------------------------------------------------------------
-        # Captures expressions like "january next year", "friday this week", etc.
-        #
-        # Pattern:
-        #     [named, direction, big_unit]
-        #     → e.g., ["january", "next", "year"]
-        #
-        # Meaning:
-        #     → "Find the named unit inside the resolved larger unit"
-        #
-        # Example Interpretations:
-        #     • "march next year" → the range for March in the upcoming year
-        #     • "summer this year" → the summer period this year
-        #     • "friday this week" → the upcoming Friday in the current week
-        #
-        # Requirements:
-        #     • direction must be: this / next / last
-        #     • big_unit must be a supported literal time-unit
-        #     • named must be resolvable: a weekday, month, season, or quarter
+        # Resolve a named unit within a larger period, as in "January next year".
         if len(tokens) == 3:
             named = tokens[0]
             direction = tokens[1]
@@ -910,27 +630,7 @@ class RelativeDateResolver:
             ):
                 return _compute_named_of_timeunit(named, direction, big_unit)
 
-        # ------------------------------------------------------------------
-        # 13) Repeated Named Units (e.g., Next 3 Fridays)
-        # ------------------------------------------------------------------
-        # Handles pluralized recurrence patterns like:
-        #     "next 3 mondays", "last 2 summers", "next 4 q1s", etc.
-        #
-        # Pattern:
-        #     [direction, quantity, named_unit]
-        #
-        # Meaning:
-        #     → Generate `quantity` consecutive instances of `named_unit` in the given `direction`
-        #
-        # Supported named_units:
-        #     • weekdays: e.g., "friday"
-        #     • months:   e.g., "january"
-        #     • seasons:  e.g., "spring"
-        #     • quarters: e.g., "q1"
-        #
-        # Example:
-        #     • ["next", "3", "fridays"] → next 3 fridays from today
-        #     • ["last", "2", "summers"] → most recent 2 summer periods
+        # Collect successive occurrences of a named unit, as in "next 3 Fridays".
         if len(tokens) == 3 and tokens[0] in ["next", "last"] and tokens[1].isdigit():
             named_unit = tokens[2]
             if (
@@ -941,30 +641,7 @@ class RelativeDateResolver:
             ):
                 return _compute_named_repetitions(tokens[0], int(tokens[1]), named_unit)
 
-        # ------------------------------------------------------------------
-        # 14) Compound Scoped Subunit Expressions
-        # ------------------------------------------------------------------
-        # Handles deeper compound patterns that represent scoped subunits:
-        #     • "next day april"
-        #     • "last week this month"
-        #     • "this weekday next summer"
-        #
-        # Pattern:
-        #     direction subunit (optional direction) named_period
-        #         → ["last", "week", "this", "month"]
-        #
-        # Key logic:
-        #     • The leading `direction` modifies the subunit.
-        #     • The optional 2nd `direction` modifies the scope.
-        #     • The scope (e.g. "april", "summer") is always at the end.
-        #
-        # Behavior:
-        #     → Find the N-th or scoped occurrence of the subunit (e.g. "day", "week", "weekday")
-        #        inside a resolved named period like a month, season, or quarter.
-        #
-        # Example:
-        #     ["next", "monday", "of", "june"] is handled by an earlier rule.
-        #     ["last", "week", "this", "month"] → final week inside this month
+        # Apply separate directions to the subunit and its scope, as in "last week this month".
         if len(tokens) >= 3 and tokens[0] in ["next", "last", "this"] and not tokens[1].isdigit():
             direction = tokens[0]
             subunit = tokens[1]
@@ -982,32 +659,7 @@ class RelativeDateResolver:
 
             return _compute_subunit_of_namedperiod(direction, subunit, scope_direction, named_period)
 
-        # ------------------------------------------------------------------
-        # 15) Direction + Unit/Naming Fallback Handler
-        # ------------------------------------------------------------------
-        # Final resolution layer for phrases like:
-        #     - "next month"
-        #     - "this season"
-        #     - "last weekend"
-        #     - "next q1"
-        #     - "this january"
-        #     - "last friday"
-        #
-        # Behavior:
-        #     • Resolves a direction + single token (unit or named scope).
-        #     • If direction is omitted (e.g., just "january"), it defaults to "this".
-        #
-        # Covers:
-        #     • Literal time units: "month", "season", "quarter", "week", "year", "weekend"
-        #     • Named subunits: months (e.g. "april"), weekdays (e.g. "monday"),
-        #       seasons (e.g. "summer"), quarters (e.g. "q2")
-        #
-        # This fallback is triggered when no higher-level structure matched the input.
-        #
-        # Example:
-        #     ["next", "month"]   → (start, end) of next month
-        #     ["fall"]            → treated as ["this", "fall"]
-        #     ["previous", "friday"] → fallback to previous occurrence of Friday
+        # Resolve simple directions such as "next month". A bare name defaults to "this".
         direction = None
         main_token = None
 
@@ -1033,7 +685,7 @@ class RelativeDateResolver:
                 if target_month < 1:
                     target_month = 12
                     target_year -= 1
-            else:  # "this"
+            else:
                 target_month = base.month
                 target_year = base.year
             month_names = list(timeline.months.index.keys())
@@ -1053,7 +705,7 @@ class RelativeDateResolver:
             elif direction == "last":
                 idx = (idx - 1) % 4
                 target_year = base.year if current_season != "winter" else base.year - 1
-            else:  # "this"
+            else:
                 target_year = base.year
             target_season = self.SeasonsOrdered[idx]
             season_info = self._get_season_boundaries(target_season, target_year)
@@ -1071,7 +723,7 @@ class RelativeDateResolver:
             elif direction == "last":
                 idx = (idx - 1) % 4
                 target_year = base.year if current_quarter != "q1" else base.year - 1
-            else:  # "this"
+            else:
                 target_year = base.year
             target_quarter = self.QuartersOrdered[idx]
             quarter_info = timeline.adj_quarters()[target_quarter]
@@ -1096,7 +748,7 @@ class RelativeDateResolver:
 
         if main_token == "weekend":
             base = self.reference_date
-            weekend_start_idx = 5  # Saturday
+            weekend_start_idx = 5
             weekend_start = base + td((weekend_start_idx - base.weekday()) % 7)
             weekend_end = weekend_start + td(days=1)
             if direction == "this":
@@ -1134,27 +786,7 @@ class RelativeDateResolver:
             month_name = timeline.months[main_token]
             return _compute_specific_month(direction, month_name)
 
-        # ------------------------------------------------------------------
-        # 16) Arithmetic-Based Fallback for Quantified Durations
-        # ------------------------------------------------------------------
-        # Final safety net for phrases that contain numeric time values but didn’t
-        # match an earlier explicit structure rule.
-        #
-        # Examples:
-        #     • ["5", "weeks"]
-        #     • ["2", "months"]
-        #     • ["12", "days"]
-        #
-        # This logic checks if *any* token is a digit and *any* other token is a
-        # known time unit. If so, it invokes `_compute_arithmetic()` to infer
-        # a default directional resolution.
-        #
-        # Defaults:
-        #     - Direction is assumed to be "this" if not stated.
-        #     - Unit boundaries are used to determine the appropriate range span.
-        #
-        # If no valid pattern is detected, or if an exception is thrown,
-        # the function returns `None`.
+        # Try arithmetic resolution when an unmatched phrase still contains a quantity and a known unit.
         try:
             if any(t.isdigit() for t in tokens) and any(t in self.TimeUnits for t in tokens):
                 return self._compute_arithmetic(tokens)
@@ -1165,59 +797,7 @@ class RelativeDateResolver:
             return None
 
 
-# ──────────────────────────────────────────────────────────────────────────────
-# Temporal Subunit Computation Layer
-# ──────────────────────────────────────────────────────────────────────────────
-#
-# The following defines the internal logic used to compute specific temporal
-# subunits—such as weekdays, months, seasons, quarters, or custom spans—
-# from natural language expressions like:
-#
-#     - "next 2 Fridays"
-#     - "last 3 seasons"
-#     - "first weekend of next month"
-#     - "middle week of this quarter"
-#     - "3rd Monday in July"
-#     - "2 weeks starting from May 1"
-#
-# It serves as the computational engine for resolving **structural temporal
-# patterns**, after token parsing and grammar recognition are complete.
-#
-# Core Responsibilities
-# ──────────────────────────────────────────────────────────────────────────────
-# • Interpret and resolve tokens like “next 3 months” or “last 2 weekends”.
-# • Normalize expressions that refer to subunits within named periods:
-#     - e.g. “1st Monday of next month”
-#     - e.g. “middle week of this quarter”
-# • Support iterative unit extraction (e.g. "next 4 seasons").
-# • Handle complex relative expressions involving scope + direction + subunit.
-# • Perform contextual anchoring based on a live reference date.
-# • Use structured timeline data (calendar logic) for boundaries and validation.
-#
-# Why it Exists
-# ──────────────────────────────────────────────────────────────────────────────
-# Natural-language temporal expressions often contain hierarchical structure—
-# for example: “2nd week of April” requires:
-#     → computing the range for April
-#     → locating the second "week" within that range
-#
-# This layer provides **precision control** over such date-bound substructures,
-# including:
-#     - Cardinal/ordinal unit location ("3rd", "last")
-#     - Named units inside named periods ("March", "Friday", "Q2")
-#     - Implicit or computed ranges ("this year", "next weekend")
-#
-# Return Values
-# ──────────────────────────────────────────────────────────────────────────────
-# Each function returns one of:
-#     • `datetime.date` — for day-specific targets
-#     • `(start_date, end_date)` — for unit spans (weeks, months, etc.)
-#     • `list[date or tuple]` — when resolving multiple repetitions
-#     • `None` — if resolution fails or is out of scope
-#
-# All computations are anchored on `resolver.reference_date`, which can be
-# temporarily shifted to accommodate contextual phrases like
-# “starting from March 15”.
+# Subunit resolution may return a date, a range, a list of occurrences, or None.
 def _compute_named_repetitions(direction, quantity, named_unit):
     results = []
     temp_ref = resolver.reference_date
@@ -1370,7 +950,7 @@ def _compute_named_repetitions_in_namedperiod(direction, quantity, subunit, scop
                 cursor = item - td(days=1)
             if cursor < range_start:
                 break
-        results.reverse()  # Ensures oldest-to-newest order
+        results.reverse()
     else:
         item = _find_this_subunit_in_scope(subunit, range_start, range_end)
         if item:
@@ -1523,19 +1103,17 @@ def _first_last_middle_n_subunits_in_range(ordinal_pos, qty, subunit, r_start, r
         if not item:
             break
         bucket.append(item)
-        # Advance cursor beyond this item
         cursor = item[1] + td(days=1) if isinstance(item, tuple) else item + td(days=1)
 
     if not bucket:
         return None
 
-    # Determine slice start index based on ordinal_pos
-    if ordinal_pos == -1:  # last
+    if ordinal_pos == -1:
         start_idx = len(bucket) - qty
-    elif ordinal_pos == 0:  # middle
+    elif ordinal_pos == 0:
         mid = len(bucket) // 2
         start_idx = max(0, mid - qty // 2)
-    else:  # 1st / 2nd / 3rd …
+    else:
         start_idx = ordinal_pos - 1
 
     end_idx = start_idx + qty
@@ -1708,7 +1286,7 @@ def _compute_final_subunit_in_range(subunit, range_start, range_end):
     if subunit in resolver.Days:
         return _find_last_weekday_in_range(
             subunit, range_start, range_end
-        )  # Final weekday in the range (e.g., last Friday of this month)
+        )  # Use the weekday helper for a date rather than a subunit range.
 
     elif subunit == "day":
         return range_end
@@ -1735,7 +1313,7 @@ def _compute_final_subunit_in_range(subunit, range_start, range_end):
         return None
 
     elif subunit == "quarter":
-        for offset in range(2):  # scan up to two years back
+        for offset in range(2):  # Check the range-end year and the preceding year.
             year = range_end.year - offset
             for quarter in reversed(resolver.QuartersOrdered):
                 info = timeline.adj_quarters()[quarter]
@@ -1748,7 +1326,7 @@ def _compute_final_subunit_in_range(subunit, range_start, range_end):
         return None
 
     elif subunit == "season":
-        for offset in range(2):  # scan up to two years back
+        for offset in range(2):  # Check the range-end year and the preceding year.
             year = range_end.year - offset
             for season in reversed(resolver.SeasonsOrdered):
                 info = timeline.adj_seasons(season=season, year=year, include_year=True)
@@ -1777,8 +1355,8 @@ def _compute_specific_weekday(direction, weekday):
         return base - td(days=delta)
 
     elif direction == "previous":
-        start_of_last_week = resolver._add_weeks(base, -1)  # Step 1: Get the start of *previous calendar week*
-        offset = (target_idx - start_of_last_week.weekday()) % 7  # Step 2: Add offset to target weekday
+        start_of_last_week = resolver._add_weeks(base, -1)
+        offset = (target_idx - start_of_last_week.weekday()) % 7
         return start_of_last_week + td(days=offset)
 
     elif direction == "next":
@@ -1891,7 +1469,7 @@ def _compute_specific_quarter(direction, quarter_key):
         if base < this_start:
             return (this_start, this_end)
         else:
-            info_next = timeline.adj_quarters()[quarter_key]  # same key, next year
+            info_next = timeline.adj_quarters()[quarter_key]
             next_start = d(
                 current_year + 1, int(info_next["start"].split("/")[0]), int(info_next["start"].split("/")[1])
             )
@@ -2124,7 +1702,7 @@ def _compute_ago_namedweekday(base, quantity, weekday_token):
     target_idx = timeline.days.index[weekday_token.lower()]
     found = 0
     cursor = base
-    while cursor >= d(1970, 1, 1):  # safety floor
+    while cursor >= d(1970, 1, 1):  # Search backward no earlier than 1970.
         if cursor.weekday() == target_idx:
             found += 1
             if found == quantity:
@@ -2229,8 +1807,8 @@ def _compute_sub_day_in_range(day_token, range_start, range_end):
     parsed_date = resolver._parse_date(day_token)
     if not parsed_date:
         return None
-    if range_start <= parsed_date <= range_end:  # Check if inside the range
-        return parsed_date  # Return either a single date or a 1-day range
+    if range_start <= parsed_date <= range_end:
+        return parsed_date
     return None
 
 
@@ -2268,7 +1846,7 @@ def _compute_outer_timeunit(tokens):
                 return resolver._range_from_unit(result, quantity, time_unit)
         except Exception:
             logging.getLogger("dately").debug("Recovering from a failed operation", exc_info=True)
-            return result  # fallback
+            return result
 
     return result
 
@@ -2320,25 +1898,13 @@ def _apply_starting_point(outer_result, start_date):
 
 
 class _auditor:
-    """
-    End-to-end diagnostic utility for structurally and semantically validating
-    tokenized temporal expressions.
-
-    This component coordinates multi-level linguistic inference by performing:
-      1. Syntactic constituency analysis over temporal spans
-      2. Ordinal containment validation (e.g. "55th day of the week" → invalid)
-      3. Cardinal quantity bound-checking within anchored time frames (e.g. "last 8 weeks of April")
-
-    Suitable for use in pipelines involving relative time normalization, event anchoring,
-    or temporal parsing where semantic well-formedness must be confirmed.
-    """
+    """Check grammatical structure, ordinal containment, and quantity bounds."""
 
     def __init__(
         self,
         *,
         drop_of_default=False,
         drop_this_default=False,
-        # Dependency injection for modular evaluation
         structural_validator=validate_temporal_structure,
         ordinal_bounds_validator=validate_bounds,
         range_bounds_validator=validate_range_bounds,
@@ -2346,7 +1912,6 @@ class _auditor:
         self.drop_of_default = drop_of_default
         self.drop_this_default = drop_this_default
 
-        # Injected validator functions
         self._validate_structure = structural_validator
         self._validate_ord_bounds = ordinal_bounds_validator
         self._validate_rng_bounds = range_bounds_validator
@@ -2363,24 +1928,20 @@ class _auditor:
                             ordinal bounds consistency, cardinal range validity,
                             and a final boolean judgment (`semantically_valid`).
         """
-        # ── 1. Syntactic evaluation (structure/constituency) ──
         result = self._validate_structure(
             raw_tokens,
-            this_anchor_removal=True,  # Drop "this" if it's a no-op
-            auto_add_prepositions=True,  # Add implicit 'of', 'in', etc. if necessary
+            this_anchor_removal=True,
+            auto_add_prepositions=True,
         )
 
-        # ── 2. Ordinal containment validation ──
         bounds_ok, reason_b = self._validate_ord_bounds(result, raw_tokens)
         result["semantic_bounds_ok"] = bounds_ok
         result["semantic_reason"] = reason_b
 
-        # ── 3. Cardinal quantifier validation ──
         range_ok, reason_r = self._validate_rng_bounds(raw_tokens)
         result["range_bounds_ok"] = range_ok
         result["range_reason"] = reason_r
 
-        # ── 4. Final semantic verdict ──
         result["semantically_valid"] = bounds_ok and range_ok
 
         return result
@@ -2440,8 +2001,29 @@ class _auditor:
         return semantic_fallback
 
 
+def _date_anchor(text, options, reference):
+    """Resolve a standalone date used as the anchor of an expression."""
+    try:
+        fmt = DateTimeScan.search(text, options)
+        fields = _date_directives(fmt)
+        if "%d" in fields and fields & {"%m", "%B", "%b"}:
+            return _parse_input_date(text, fmt, options, reference.year).date()
+    except DateParseError:
+        raise
+    except ValueError:
+        return None
+    return None
+
+
 def parse_temporal(
-    phrase, *, skip_validation=DEBUGGER, parse=True, clean_tokens=True, business_calendar=None, fiscal_calendar=None
+    phrase,
+    *,
+    skip_validation=DEBUGGER,
+    parse=True,
+    clean_tokens=True,
+    business_calendar=None,
+    fiscal_calendar=None,
+    options=None,
 ):
     """
     Parse a natural-language temporal phrase or pre-tokenized input and return a concrete date or date range.
@@ -2479,13 +2061,17 @@ def parse_temporal(
         fiscal_calendar = get_fiscal_calendar()
     if not isinstance(fiscal_calendar, FiscalCalendar):
         raise TypeError("fiscal_calendar must be a FiscalCalendar")
+    if options is None:
+        options = _resolve_settings()
+    use_date_policy = options.numeric_policy or options.reference_date is not None
     try:
         if isinstance(phrase, list):
             tokens = [str(x).lower() for x in phrase]
-            phrase = " ".join(tokens)
+            original = phrase = " ".join(tokens)
         elif isinstance(phrase, str):
-            phrase = " ".join(str(phrase).split()).lower()
-            tokens = phrase.lower().split()
+            original = " ".join(phrase.split())
+            phrase = original.lower()
+            tokens = phrase.split()
         else:
             raise TypeError("Unsupported type for 'phrase'. Must be list or str.")
 
@@ -2493,6 +2079,12 @@ def parse_temporal(
             return None
 
         def resolve_calendar_anchor(anchor):
+            if use_date_policy:
+                # Calendar grammar uses lowercase, while ISO timestamps can have T/Z literals.
+                anchor_text = original[-len(anchor) :] if phrase.endswith(anchor) else anchor
+                direct = _date_anchor(anchor_text, options, resolver.reference_date)
+                if direct is not None:
+                    return direct
             try:
                 return d.fromisoformat(anchor)
             except ValueError:
@@ -2506,16 +2098,14 @@ def parse_temporal(
             if re.fullmatch(r"\d{4}", anchor):
                 year = int(anchor)
                 return d(year, 1, 1), d(year, 12, 31)
-            result = parse_temporal(anchor, business_calendar=business_calendar, fiscal_calendar=fiscal_calendar)
+            result = parse_temporal(
+                anchor, business_calendar=business_calendar, fiscal_calendar=fiscal_calendar, options=options
+            )
             if isinstance(result, tuple) and result[0] == "datetime":
-                # Ordinary partial-date parsing already owns locale/format rules.
-                from .core import convert_date
-
-                result = convert_date(result[1])
-                if isinstance(result, dt):
-                    if result.year == 1900:
-                        result = result.replace(year=resolver.reference_date.year)
-                    result = result.date()
+                text = result[1]
+                result = _parse_input_date(
+                    text, DateTimeScan.search(text, options), options, resolver.reference_date.year
+                ).date()
             return result
 
         handled, result = parse_calendar_expression(
@@ -2525,15 +2115,28 @@ def parse_temporal(
             resolve_calendar_anchor,
             resolver._add_months,
             resolver._add_years,
+            allow_anchored_offsets=use_date_policy,
         )
         if handled:
             return result
+
+        if use_date_policy:
+            left, separator, anchor = phrase.partition(" starting from ")
+            if separator and " starting from " not in anchor:
+                start = _date_anchor(original[-len(anchor) :], options, resolver.reference_date)
+                if start is not None:
+                    with _parse_reference(start):
+                        result = parse_temporal(
+                            left, business_calendar=business_calendar, fiscal_calendar=fiscal_calendar, options=options
+                        )
+                    return _apply_starting_point(result, start)
+            if parse and _is_explicit_numeric_date(phrase):
+                return ("datetime", phrase)
 
         handled, result = parse_fiscal_expression(phrase, resolver.reference_date, fiscal_calendar)
         if handled:
             return result
 
-        # 1) Shortcut for plain month names or partial dates
         if phrase in set(timeline.months.keys()) | {k.capitalize() for k in timeline.months} | set(
             timeline.months.values()
         ):
@@ -2543,60 +2146,62 @@ def parse_temporal(
             return ("datetime", phrase)
 
         if parse:
-            # 2) Choose parse path by presence of "ago"
             if PhraseEngine.match.lexical(phrase, ["ago"], token_index=None, exact=False):
                 tokens = _parse_quantified_time_expression(phrase)
             else:
                 tokens = _parse_named_relative_expression(phrase)
 
-        # 3) Partial‑date fallback
         if PhraseEngine.is_partial_date(tokens):
             joined = " ".join(" ".join(str(x) for x in tokens).split())
             return ("datetime", joined)
 
         if clean_tokens:
-            # 4) Token cleanup & normalization
             tokens = PhraseEngine.sub.any(tokens, {"the": ""}, prefix=False, return_tokens=True)
             tokens = PhraseEngine.sub.partial_date(tokens, include_year=True)
             tokens = PhraseEngine.sub.ordinal_cardinal(tokens)
 
-        # 5) Structural + semantic validation unless skipped
         if not skip_validation:
             if not tokens:
-                return None  # No tokens to validate
+                return None
             result = _audit.analyze(tokens)
             if not result:
                 return None
 
-        # 6) Final prep: normalize "this" for implicit anchor handling
         if tokens and (skip_validation or vocab_validate(PhraseEngine.drop.partial_date_year(tokens))):
             toks = PhraseEngine.insert.this(tokens, return_tokens=True)
             toks = PhraseEngine.drop.this(toks, return_tokens=True)
 
-            # A.  Attempt with “of” first if the pattern needs it
-            # - starts with "last ..."            (rule 6 in resolver)
-            # - or exactly 3-token  "<unit> of <date-part>"  (rule 8)
+            # Try the original tokens first for phrases beginning with "last" or containing "of".
             needs_of = (toks and toks[0] == "last") or ("of" in toks)
             if needs_of:
                 result = resolver.compute(toks)
                 if result is not None:
                     return result
 
-            # B.  Otherwise (or if step A failed) ⇒ drop “of” and retry
+            # Retry without "of" if the original form did not resolve.
             toks_no_of = PhraseEngine.drop.of(toks, return_tokens=True)
             return resolver.compute(toks_no_of)
         return None
-    except HolidayLookupError:
+    except (HolidayLookupError, DateParseError):
         raise
     except Exception:
         logging.getLogger("dately").debug("Recovering from a failed operation", exc_info=True)
         return None
 
 
-# Core temporal resolver for anchoring and interpreting relative date phrases
 resolver = RelativeDateResolver(week_start="sunday")
 
-# Static instance for structural and semantic validation of temporal expressions
+
+@contextmanager
+def _parse_reference(reference=None):
+    # Temporary anchors stay inside the parse that requested them.
+    token = resolver._active_reference.set(reference or resolver.reference_date)
+    try:
+        yield
+    finally:
+        resolver._active_reference.reset(token)
+
+
 _audit = _auditor()
 
 

@@ -1,3 +1,34 @@
+#
+# DOYDL's Temporal Parsing & Normalization Engine — dately
+#
+# A deterministic engine for parsing, resolving, and normalizing
+# natural and symbolic temporal expressions through structured
+# tokenization, grammatical analysis, and rule-based semantic
+# composition.
+#
+# Copyright (c) 2024-2026 DOYDL Technologies.
+#
+# SPDX-License-Identifier: MIT
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+#
+
 """Strict grammar for calendar-filtered days and explicit forward offsets.
 
 These productions run before fuzzy token correction: multiword units must retain
@@ -25,11 +56,13 @@ def _number(text, ordinal=False):
     return value if value >= 0 else None
 
 
-def parse_calendar_expression(phrase, reference, calendar, resolve, add_months, add_years):
+def parse_calendar_expression(
+    phrase, reference, calendar, resolve, add_months, add_years, *, allow_anchored_offsets=False
+):
     """Return (handled, result); full matches serve as syntax validation.
 
     ``resolve`` evaluates an ordinary date/period using the existing pipeline.
-    All new arithmetic uses local dates, never changes the shared reference date.
+    Calendar arithmetic uses local dates and preserves the shared reference date.
     """
     filtered = bool(_FILTERED.search(phrase))
     text = _FILTERED.sub(lambda m: "weekday" if m[0].startswith("weekday") else "business_day", phrase)
@@ -37,7 +70,10 @@ def parse_calendar_expression(phrase, reference, calendar, resolve, add_months, 
         text = text[4:]
     # Explicit offsets have point semantics, unlike legacy 'next N days' spans.
     offset_text = text.split(" starting from ", 1)[0]
+    anchored_offset = re.fullmatch(r"(.+?) " + _UNIT + r" (after|before|from) (.+)", text)
     handled = filtered or bool(re.fullmatch(r"in .+? " + _UNIT, offset_text))
+    if allow_anchored_offsets and anchored_offset:
+        handled = True
     if not handled:
         return False, None
 
@@ -94,7 +130,7 @@ def parse_calendar_expression(phrase, reference, calendar, resolve, add_months, 
         amount = _number(match[1])
         return True, None if amount is None else shift(reference, -amount, match[2])
 
-    match = re.fullmatch(r"(.+?) " + _UNIT + r" (after|before|from) (.+)", text)
+    match = anchored_offset
     if match:
         amount, base = _number(match[1]), point(match[4])
         if amount is None or base is None:

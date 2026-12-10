@@ -1,11 +1,10 @@
 # cython: language_level=3
 import re
-from cpython.datetime cimport datetime
-from datetime import datetime as py_datetime
 cimport cython
 from libc.stdlib cimport malloc, free
 from libc.string cimport strcpy, strlen
 from cython cimport boundscheck, wraparound
+from ...._datetime_scan import _read_date
 
 @cython.boundscheck(False)
 @cython.wraparound(False)
@@ -214,8 +213,8 @@ cdef class DateFormatFinder:
     cdef set seen_formats
     cdef list precomputed_formats
 
-    successful_formats = {}  # Shared cache for successful formats
-    historical_formats = set()  # Keep a record of all formats that were ever successful
+    successful_formats = {}
+    historical_formats = set()  # Retains successful candidates separately from the lookup cache.
 
     def __init__(self, old_sep='/'):
         self.formats = dFormats()
@@ -246,10 +245,9 @@ cdef class DateFormatFinder:
 
     cdef str generate_formats(self, bytes date_string, list datetime_formats):
         cdef int i, len_formats = len(datetime_formats)
-        cdef datetime dt
         for i in range(len_formats):
             try:
-                dt = py_datetime.strptime(date_string.decode('utf-8'), datetime_formats[i])
+                _read_date(date_string.decode('utf-8'), datetime_formats[i])
                 DateFormatFinder.historical_formats.add(datetime_formats[i])
                 return datetime_formats[i]
             except ValueError:

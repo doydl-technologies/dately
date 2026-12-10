@@ -1,29 +1,17 @@
 #
 # DOYDL's Temporal Parsing & Normalization Engine — dately
 #
-# The `dately` module is a deterministic engine for parsing, resolving, and normalizing
-# temporal expressions across both natural and symbolic language contexts — built for NLP
-# workflows, cross-platform date handling, and fine-grained temporal reasoning.
+# A deterministic engine for parsing, resolving, and normalizing
+# natural and symbolic temporal expressions through structured
+# tokenization, grammatical analysis, and rule-based semantic
+# composition.
 #
-# Designed with formal grammatical rigor, `dately` interprets phrases like “first five days of next month,”
-# “Q3 of last year,” and “April 3” — handling cardinal/ordinal resolution, anchored structures, and
-# ambiguous or implicit references with linguistic sensitivity.
+# Copyright (c) 2024-2026 DOYDL Technologies.
 #
-# The engine combines structured tokenization, symbolic transformation, and rule-based semantic
-# composition to support precision across tasks such as entity recognition, information extraction,
-# and temporal normalization in noisy or informal text.
-#
-# It guarantees invertibility, transparency, and cross-platform consistency, resolving platform-specific
-# formatting differences (e.g. Windows vs. Unix) while maintaining NLP-grade flexibility for English-language
-# temporal constructions.
-#
-# Whether embedded in intelligent agents, ETL pipelines, or legal/medical NLP systems, `dately` brings
-# clarity and structure to temporal meaning — bridging symbolic logic with real-world language.
-#
-# Copyright (c) 2024 by DOYDL Technologies. All rights reserved.
+# SPDX-License-Identifier: MIT
 #
 # Permission is hereby granted, free of charge, to any person obtaining a copy
-# of this software and associated documentation files (the “Software”), to deal
+# of this software and associated documentation files (the "Software"), to deal
 # in the Software without restriction, including without limitation the rights
 # to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
 # copies of the Software, and to permit persons to whom the Software is
@@ -32,7 +20,7 @@
 # The above copyright notice and this permission notice shall be included in all
 # copies or substantial portions of the Software.
 #
-# THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 # IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
 # FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
 # AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
@@ -44,61 +32,20 @@
 import logging
 import re
 from datetime import datetime as dt
-from typing import ClassVar
+from functools import lru_cache
 
 import numpy as num
 import pandas as panda
 
+from ._parse_settings import _DATE_ORDERS, _DEFAULT_SETTINGS, AmbiguousDateError, DateParseError, _year_for_partial_date
 from .dt_nlp.arithmetic import timeline
 from .mold.pyd.time_zones import time_zones_dict as tz_dict
 
-# ────────────────────────────────────────────────────────────────────────────
-# REGEX FOR DETECTING TIME COMPONENTS IN STRINGS
-# ────────────────────────────────────────────────────────────────────────────
-# This regex pattern detects time-related components in a string. It supports
-# a wide range of time formats and time zone expressions, using a **whitelist**
-# of valid timezone abbreviations (from `tz_dict`) instead of a generic pattern.
-#
-# ### Pattern Details:
-#
-# - **False Match Prevention:**
-#   - Ensures the match is not **preceded by a digit** (`(?<!\d)`) to avoid
-#     interpreting numbers like "1230" in "AB1230CD" as a time.
-#
-# - **Option 1: Standard Clock Times**
-#   - Matches time formats like:
-#     - `HH:MM`, `HH:MM:SS`, or `HHMMSS`
-#     - Optional fractional seconds (e.g., `.123456`)
-#     - Optional 12-hour markers (`AM`, `PM`)
-#     - Optional time zone suffixes, which may be:
-#         ▪ UTC offset: `+02:00`, `-0400`
-#         ▪ Time zone abbreviation from `tz_dict`: e.g., `EST`, `PST`, `UTC`
-#         ▪ The literal `Z` for Zulu/UTC
-#
-# - **Option 2: Standalone Timezones**
-#   - Matches a standalone timezone if it is:
-#     ▪ preceded by whitespace or the beginning of the string
-#     ▪ and matches one of the following:
-#         - UTC offsets (`+HH:MM`, `-HHMM`)
-#         - Approved abbreviations (from `tz_dict`)
-#         - `Z`
-#
-# - **Lookahead Requirement:**
-#   - A match must be **followed by whitespace or end-of-string** (`(?=\s|$)`)
-#     to avoid matching time inside words or identifiers.
-#
-# ### Key Enhancement:
-# - Replaces open-ended `[A-Z]{3,4}` with a strict whitelist from `tz_dict`
-#   to avoid false positives (e.g., interpreting "Jan" as a timezone).
-#
-# ### Use Case:
-# - Used by `DateFormatFinder` to extract and isolate time components from
-#   strings during format detection. This helps distinguish whether the
-#   string represents a full datetime or a date-only value.
-# Collect the keys, drop the 12 month abbreviations just in case
+# Exclude month abbreviations from named zones so a month such as Jan cannot be consumed as a zone.
 _month_abbrs = {f.upper() for f in timeline.months if len(f) == 3}
-_tz_abbrs = sorted({k.upper() for k in tz_dict} - _month_abbrs, key=len, reverse=True)  # longest first → greedy match
-_tz_pattern = "|".join(map(re.escape, _tz_abbrs))  # escapes + joins with |
+# Try longer abbreviations first.
+_tz_abbrs = sorted({k.upper() for k in tz_dict} - _month_abbrs, key=len, reverse=True)
+_tz_pattern = "|".join(map(re.escape, _tz_abbrs))
 
 _TIME_DETECTION_RE = re.compile(
     rf"""
@@ -121,119 +68,39 @@ _TIME_DETECTION_RE = re.compile(
 )
 
 
-# ────────────────────────────────────────────────────────────────────────────
-# REGEX FOR DETECTING WEEKDAY NAMES IN STRINGS
-# ────────────────────────────────────────────────────────────────────────────
-# This regex pattern is designed to detect and extract weekday names (e.g., "Monday", "Tue")
-# from a given string. It supports both full names (e.g., "Wednesday") and abbreviations
-# (e.g., "Wed").
-#
-# ### Pattern Breakdown:
-# - Capturing Group `(?P<weekday>...)`
-#   - Detects both full and abbreviated weekday names:
-#     - `"Monday"`, `"Mon"`
-#     - `"Tuesday"`, `"Tue"`
-#     - `"Wednesday"`, `"Wed"`
-#     - `"Thursday"`, `"Thu"`
-#     - `"Friday"`, `"Fri"`
-#     - `"Saturday"`, `"Sat"`
-#     - `"Sunday"`, `"Sun"`
-#   - The `(?:day)?` part ensures that both full and short forms match.
-#
-# - Capturing Group `(?P<sep>...)`
-#   - Detects an optional separator (`", "` or `" "`) after the weekday:
-#     - Matches a comma followed by a space (`, `)
-#     - Matches a single space
-#     - Useful for cases like: `"Monday, January 1st"` or `"Tue 14:30"`
-#
-# ### Use Case:
-# - Used in date format detection to identify weekdays within datetime strings.
-# - Works alongside DateFormatFinder to help parse natural language dates.
 _WEEKDAY_DETECTION_RE = re.compile(
     r"^(?P<weekday>("
-    r"Mon(?:day)?|"  # Matches "Mon" or "Monday"
-    r"Tue(?:sday)?|"  # Matches "Tue" or "Tuesday"
-    r"Wed(?:nesday)?|"  # Matches "Wed" or "Wednesday"
-    r"Thu(?:rsday)?|"  # Matches "Thu" or "Thursday"
-    r"Fri(?:day)?|"  # Matches "Fri" or "Friday"
-    r"Sat(?:urday)?|"  # Matches "Sat" or "Saturday"
-    r"Sun(?:day)?"  # Matches "Sun" or "Sunday"
+    r"Mon(?:day)?|"
+    r"Tue(?:sday)?|"
+    r"Wed(?:nesday)?|"
+    r"Thu(?:rsday)?|"
+    r"Fri(?:day)?|"
+    r"Sat(?:urday)?|"
+    r"Sun(?:day)?"
     r"))"
-    r"(?P<sep>(?:,\s+|\s+))?",  # Capture optional separator (comma+space or single space)
+    r"(?P<sep>(?:,\s+|\s+))?",  # Capture the separator so format detection can reproduce it.
     re.IGNORECASE,
 )
 
-# ────────────────────────────────────────────────────────────────────────────
-# REGEX FOR STRICT TIME FORMAT DETECTION
-# ────────────────────────────────────────────────────────────────────────────
-# This regex is used to detect standalone time strings without additional date components.
-# It ensures that the input string represents only a time, making it useful
-# for validating extracted time values before further processing.
-#
-# What It Matches:
-# Basic time formats:
-#    - `HH:MM`
-#    - `HH:MM:SS`
-#    - Compact format: `HHMMSS`
-#
-# Fractional seconds (optional):
-#    - `14:30:45.123456` (up to 6 digits)
-#
-# AM/PM marker (optional, for 12-hour time formats):
-#    - `3:45 PM`
-#
-# Timezone offsets (optional):
-#    - `UTC`, `Z`, `+02:00`, `-0500`, `EST`
-#
-# Enforcement Rules:
-# - The regex requires the entire string to match (`^...$`).
-# - Ensures no additional characters before or after.
-# - Designed to work in case-insensitive mode (`re.IGNORECASE`).
 _STRICT_TIME_RE = re.compile(
     r"^(?:"
-    r"(?:\d{1,2}:\d{2}(?::\d{2})?|\d{6})"  # Matches HH:MM, HH:MM:SS, or compact HHMMSS format.
-    r"(?:\.\d{1,6})?"  # Optionally matches fractional seconds (e.g., .123456).
-    r"(?:\s*[AP]M)?"  # Optionally matches AM/PM marker (e.g., '3:45 PM').
+    r"(?:\d{1,2}:\d{2}(?::\d{2})?|\d{6})"
+    r"(?:\.\d{1,6})?"
+    r"(?:\s*[AP]M)?"
     r")"
-    r"(?:\s*(?:[+-]\d{2}:?\d{2}|[+-]\d{4}|[A-Z]{3,4}|Z))?"  # Optionally matches timezone info (UTC, +HH:MM, Z).
-    r"$",  # Ensures the entire string must match (no extra characters before/after).
+    r"(?:\s*(?:[+-]\d{2}:?\d{2}|[+-]\d{4}|[A-Z]{3,4}|Z))?"
+    r"$",
     re.IGNORECASE,
 )
 
-# ────────────────────────────────────────────────────────────────────────────
-# HELPER FUNCTION FOR DATEFORMATFINDER: DETECT TIME COMPONENTS IN STRINGS
-# ────────────────────────────────────────────────────────────────────────────
 
-
-# This function is used by the `DateFormatFinder` class, which is the primary
-# logic in this module. It checks if a given string contains **time components**
-# while filtering out ISO 8601 formats (handled separately by `iso8601strptime`).
-#
-# Purpose:
-# - Detects time components (HH:MM, HH:MM:SS, etc.) in mixed datetime strings.
-# - Works with `_TIME_DETECTION_RE` to extract **non-ISO** time formats.
-# - Helps `DateFormatFinder` determine whether a string includes a time component.
-#
-# Exclusion Rule:
-# - If the string is a **valid ISO 8601 datetime**, this function **returns False**
-#   because ISO formats are handled by separate logic.
 def _get_time_components(datetime_string):
     """
-    Determines if the input string contains time components, excluding valid
-    ISO 8601 datetime formats.
+    Return whether mixed date/time text contains a time component.
 
-    ### Logic:
-    - Step 1: Cleans input by stripping unnecessary spaces.
-    - Step 2: Checks if the string is a valid ISO 8601 datetime.
-      - If yes → Returns `False` (ISO formats are handled elsewhere).
-    - Step 3: Searches for time components using:
-      - `_STRICT_TIME_RE`: Detects standalone times.
-      - `_TIME_DETECTION_RE`: Extracts time components from mixed datetime strings.
-    - Step 4: Returns `True` if a non-ISO time component is found.
+    Standalone times and validated ISO timestamps are handled separately.
     """
     cleaned = " ".join(datetime_string.split())
-    # Add extra measure to “shield” the regex from matching the time portion of an ISO 8601 string
-    # because`iso8601strptime` handles iso formats.
     if validate_iso8601(cleaned, split=False):
         return False
     time_match = _STRICT_TIME_RE.search(cleaned)
@@ -243,81 +110,45 @@ def _get_time_components(datetime_string):
     return datetime_match is not None
 
 
-# =================================
-# BASIC ISO FORMAT
-# =================================
 def _basic_iso8601(
     candidate: str,
     split: bool = False,
-    # keep_t: bool = False
 ):
     """
-    Validates or splits a **basic ISO 8601** date-time string.
+    Validate basic ISO timestamps with an eight-digit date and compact time.
 
-    This function serves **two purposes**:
-    1. **Validation Mode** (default): If `split=False`, the function returns:
-        - `True` if the string is valid according to basic ISO 8601 rules.
-        - `False` if the string is invalid.
-
-    2. **Split Mode**: If `split=True`, the function attempts to split the string into:
-        - `[date_part, time_part]` if valid.
-        - `[date_part, "T", time_part]` if valid and `keep_t=True`.
-        - `None` if invalid.
-
-    Supported Format: Basic ISO 8601 date-time
-    - Date portion: Exactly 8 digits in `YYYYMMDD` format.
-    - Time portion: Compact time without separators, up to 20 characters:
-        - Required hour (00-23)
-        - Optional minutes (00-59)
-        - Optional seconds (00-59)
-        - Optional fractional seconds after `.` or `,` (up to 7 digits)
-        - Optional timezone (`Z` for UTC or `+hhmm`/`-hhmm` for offsets)
-
-    Restrictions:
-    - No `-` or `:` within the date or time.
-    - Exactly **one** capital `T` separating date and time.
-    - No extra text before or after the date-time.
-    - No spaces, lowercase letters, or unexpected symbols.
+    With split=True, return [date, "T", time] on success or None on failure.
+    The time may include up to seven fractional digits and a Z or signed offset.
     """
-    # Step 1: Global character check - only allowed characters permitted
     allowed_chars = set("0123456789TZ+-.,")
     for ch in candidate:
         if ch not in allowed_chars:
             return None if split else False
 
-    # Step 2: Identify all 'T' positions that are nestled between digits
     valid_T_positions = []
     for i in range(1, len(candidate) - 1):
         if candidate[i] == "T" and candidate[i - 1].isdigit() and candidate[i + 1].isdigit():
             valid_T_positions.append(i)
 
-    # If no valid 'T' found, it's invalid
     if not valid_T_positions:
         return None if split else False
 
-    # Step 3: Evaluate each candidate 'T' - attempt to split and validate
     for tpos in valid_T_positions:
-        left_side = candidate[:tpos]  # Everything before 'T' (date portion)
-        right_side = candidate[tpos + 1 :]  # Everything after 'T' (time portion)
+        left_side = candidate[:tpos]
+        right_side = candidate[tpos + 1 :]
 
-        # Date portion must be exactly 8 digits (YYYYMMDD)
         if len(left_side) != 8 or not left_side.isdigit():
-            continue  # Try the next 'T' if this doesn't work
+            continue
 
-        # Time portion must not exceed 20 characters
         if len(right_side) > 20:
             continue
 
-        # Validate the time portion using helper function
         if __is_valid_basic_time(right_side):
             if split:
-                # Split mode - return parts of the string if valid
                 return [left_side, "T", right_side]
             else:
-                # Validation mode - just return True if valid
                 return True
 
-    # If none of the 'T' splits worked, it's invalid
     return None if split else False
 
 
@@ -328,55 +159,49 @@ def __is_valid_basic_time(time_str: str) -> bool:
     i = 0
     n = len(time_str)
 
-    # An hour requires two digits.
     if n < 2:
         return False
 
-    # Parse hour (first 2 digits => 00–23)
     hour_str = time_str[0:2]
     if not hour_str.isdigit():
         return False
     hour_val = int(hour_str)
     if not (0 <= hour_val <= 23):
         return False
-    i = 2  # consumed 2 digits (hour)
+    i = 2
 
-    # Case: Exactly 2 digits, this is 'T14' — allowed
+    # An hour without minutes is valid.
     if i == n:
         return True
 
-    # Special case: Directly after hour, allow 'Z', '+', '-'
+    # A zone designator may immediately follow the hour.
     next_char = time_str[i]
     if next_char in ("Z", "+", "-"):
         return __validate_time_zone_basic(time_str[i:])
 
-    # A longer value must provide two minute digits.
     if n - i < 2 or not time_str[i : i + 2].isdigit():
         return False
     minute_val = int(time_str[i : i + 2])
     if not (0 <= minute_val <= 59):
         return False
-    i += 2  # consumed minutes
+    i += 2
 
     # A value ending here represents hours and minutes.
     if i == n:
         return True
 
-    # Check for next character (seconds or timezone or fraction)
     next_char = time_str[i]
 
     if next_char in ("Z", "+", "-"):
         return __validate_time_zone_basic(time_str[i:])
 
-    # Otherwise, expect 2 digits for seconds (00–59)
     if n - i < 2 or not time_str[i : i + 2].isdigit():
         return False
     second_val = int(time_str[i : i + 2])
     if not (0 <= second_val <= 59):
         return False
-    i += 2  # consumed seconds
+    i += 2
 
-    # If done, success
     if i == n:
         return True
 
@@ -388,25 +213,22 @@ def __is_valid_basic_time(time_str: str) -> bool:
     if next_char not in (".", ","):
         return False  # invalid char after seconds
 
-    # Fractional second parsing (after . or ,)
-    i += 1  # consume '.' or ','
+    i += 1
     frac_start = i
     while i < n and time_str[i].isdigit():
         i += 1
     frac_len = i - frac_start
     if frac_len == 0 or frac_len > 7:
-        return False  # must have 1-7 digits after . or ,
+        return False
 
-    # If done, success
     if i == n:
         return True
 
-    # After fractional seconds, only Z, +, or - is valid
     next_char = time_str[i]
     if next_char in ("Z", "+", "-"):
         return __validate_time_zone_basic(time_str[i:])
 
-    return False  # anything else is invalid
+    return False
 
 
 def __validate_time_zone_basic(tz_str: str) -> bool:
@@ -414,12 +236,12 @@ def __validate_time_zone_basic(tz_str: str) -> bool:
     Validates a timezone portion (starting with Z, +, or -).
     """
     if tz_str == "Z":
-        return True  # Just Z is fine
+        return True
 
     if tz_str[0] not in ("+", "-"):
         return False
 
-    tz_str = tz_str[1:]  # drop the +/-
+    tz_str = tz_str[1:]
     if len(tz_str) not in (2, 4):
         return False
 
@@ -437,123 +259,62 @@ def __validate_time_zone_basic(tz_str: str) -> bool:
     return True
 
 
-# =================================
-# EXTENDED ISO FORMAT
-# =================================
 def _extended_iso8601(
     candidate: str,
     split: bool = False,
-    # keep_t: bool = False
 ):
     """
-    Validates or splits an **extended ISO 8601** date-time string.
+    Validate extended ISO timestamps with a YYYY-MM-DD date.
 
-    This function serves two purposes:
-    1. **Validation Mode** (default): If `split=False`, the function returns:
-        - `True` if the string conforms to extended ISO 8601 rules.
-        - `False` if the string is invalid.
-
-    2. **Split Mode**: If `split=True`, the function attempts to split the string into:
-        - `[date_part, time_part]` if valid.
-        - `[date_part, 'T', time_part]` if valid and `keep_t=True`.
-        - `None` if invalid.
-
-    Supported Format: Extended ISO 8601 date-time
-    - Date portion: Exactly 10 characters in `YYYY-MM-DD` format.
-    - Time portion: Extended time format with separators (`:` and optional `.`/`,` for fractions):
-        - Required hour (00-23)
-        - Optional minutes (00-59)
-        - Optional seconds (00-59)
-        - Optional fractional seconds (after `.` or `,`, up to 7 digits)
-        - Optional timezone (`Z` for UTC or `±hh[:mm]` for offsets)
-
-    Restrictions:
-    - Date must use **dashes** (`-`) between year, month, day.
-    - Time must use **colons** (`:`) between hours, minutes, and seconds.
-    - Exactly one capital `T` must separate date and time.
-    - No spaces, lowercase letters, or unexpected symbols.
-    - No mixing of **basic** and **extended** formats.
-
-    Parameters:
-        candidate (str): The date-time string to check.
-        split (bool): If True, return a split version instead of True/False.
-        keep_t (bool): If True and `split=True`, include "T" as its own element.
-
-    Returns:
-        bool | list | None:
-        - In validation mode (`split=False`): Returns `True` or `False`.
-        - In split mode (`split=True`): Returns a list (split parts) if valid, or `None` if invalid.
+    With split=True, return [date, "T", time] on success or None on failure.
+    Time fields are separated by colons, and signed offsets use ±HH or ±HH:MM.
     """
-    # Step 1: Global character check - only allowed characters for extended format
     allowed_chars = set("0123456789T-:Z+-,.")
     for ch in candidate:
         if ch not in allowed_chars:
             return None if split else False
 
-    # Step 2: Identify all 'T' positions - must separate date and time
-    # Extended format uses 'T' to split "YYYY-MM-DD" from "hh:mm:ss"
     valid_T_positions = []
     for i in range(1, len(candidate) - 1):
         if candidate[i] == "T":
             valid_T_positions.append(i)
 
-    # Must have at least one valid 'T' or the string is invalid
     if not valid_T_positions:
         return None if split else False
 
-    # Step 3: Check all 'T' positions to find a valid date-time split
     for tpos in valid_T_positions:
-        left_side = candidate[:tpos]  # Portion before 'T' (date)
-        right_side = candidate[tpos + 1 :]  # Portion after 'T' (time)
+        left_side = candidate[:tpos]
+        right_side = candidate[tpos + 1 :]
 
-        # Date portion must match YYYY-MM-DD (exactly 10 characters)
         if len(left_side) != 10 or not __is_valid_extended_date(left_side):
-            continue  # Try next 'T' if this doesn't work
+            continue
 
-        # Time portion must follow extended time rules
         if __is_valid_extended_time(right_side):
             if split:
-                # Split mode - return parts if valid
                 return [left_side, "T", right_side]
             else:
-                # Validation mode - just return True if valid
                 return True
 
-    # If no valid date-time split was found, return None or False
     return None if split else False
 
 
 def __is_valid_extended_date(date_str: str) -> bool:
-    """
-    Checks if `date_str` is exactly 'YYYY-MM-DD':
-      - Positions [0..3]: digits => year
-      - Position 4: '-'
-      - Positions [5..6]: digits => month
-      - Position 7: '-'
-      - Positions [8..9]: digits => day
-
-    This does NOT check real calendar validity (e.g., 2025-13-40),
-    only that it's the correct format and that Y/M/D are digits.
-    """
+    """Check the YYYY-MM-DD structure without validating calendar ranges."""
     if len(date_str) != 10:
         return False
 
     if date_str[4] != "-" or date_str[7] != "-":
         return False
 
-    # YYYY => digits
     year_part = date_str[0:4]
     if not year_part.isdigit():
         return False
 
-    # MM => digits
     month_part = date_str[5:7]
     if not month_part.isdigit():
         return False
 
-    # DD => digits
     day_part = date_str[8:10]
-    # This stage validates shape only; calendar-range validation occurs later.
     return day_part.isdigit()
 
 
@@ -583,20 +344,16 @@ def __is_valid_extended_time(time_str: str) -> bool:
     i = 0
     n = len(time_str)
 
-    # 1) Parse hour (2 digits => 00..23).
-    # Extended values normally use a colon after the hour when more fields follow.
+    # Extended times use colons between clock fields.
     if not __parse_two_digits_in_range_extended(time_str, i, 0, 23):
         return False
     i += 2
 
-    # An hour-only value such as "14" is a valid minimal extended time.
     if i == n:
         return True
 
-    # If next char is a colon => parse minutes
     if time_str[i] == ":":
         i += 1
-        # Must have at least 2 digits for minutes
         if not __parse_two_digits_in_range_extended(time_str, i, 0, 59):
             return False
         i += 2
@@ -604,7 +361,6 @@ def __is_valid_extended_time(time_str: str) -> bool:
         if i == n:
             return True
 
-        # If next char is a colon => parse seconds
         if i < n and time_str[i] == ":":
             i += 1
             if not __parse_two_digits_in_range_extended(time_str, i, 0, 59):
@@ -614,7 +370,6 @@ def __is_valid_extended_time(time_str: str) -> bool:
             if i == n:
                 return True
 
-            # If there's a fractional part => parse it
             if i < n and time_str[i] in (".", ","):
                 i = __parse_fractional_seconds_extended(time_str, i)
                 if i < 0:
@@ -622,10 +377,8 @@ def __is_valid_extended_time(time_str: str) -> bool:
                 if i == n:
                     return True
 
-                # If more remains, it must be timezone
                 return __parse_time_zone_if_any_extended(time_str, i)
 
-            # No fraction => next must be timezone or done
             return __parse_time_zone_if_any_extended(time_str, i)
 
         # Minutes may be followed by a fraction or timezone.
@@ -639,10 +392,8 @@ def __is_valid_extended_time(time_str: str) -> bool:
 
         return __parse_time_zone_if_any_extended(time_str, i)
 
-    # If next char isn't ':', it might be fractional or timezone or 'Z' or offset
     if time_str[i] in (".", ","):
-        # Means: "14.123Z" (no minutes). It's unusual in fully extended format,
-        # ISO 8601 permits a fractional hour without a minute field.
+        # A fraction may follow the hour directly, as in 14.123Z.
         i = __parse_fractional_seconds_extended(time_str, i)
         if i < 0:
             return False
@@ -650,7 +401,6 @@ def __is_valid_extended_time(time_str: str) -> bool:
             return True
         return __parse_time_zone_if_any_extended(time_str, i)
 
-    # Any remaining suffix must be a timezone designator.
     return __parse_time_zone_if_any_extended(time_str, i)
 
 
@@ -676,7 +426,7 @@ def __parse_fractional_seconds_extended(s: str, idx: int) -> int:
     """
     if idx >= len(s) or s[idx] not in (".", ","):
         return -1
-    idx += 1  # consume '.' or ','
+    idx += 1
     start_frac = idx
     while idx < len(s) and s[idx].isdigit():
         idx += 1
@@ -692,7 +442,7 @@ def __parse_time_zone_if_any_extended(s: str, idx: int) -> bool:
     If there's leftover, it must be a valid timezone => 'Z' or ±hh(:mm).
     """
     if idx == len(s):
-        return True  # no timezone, that's fine
+        return True
 
     return __validate_time_zone_extended(s[idx:])
 
@@ -721,13 +471,10 @@ def __validate_time_zone_extended(tz_str: str) -> bool:
     if sign not in ("+", "-"):
         return False
 
-    body = tz_str[1:]  # what's after the sign
+    body = tz_str[1:]
     if not body:
         return False
 
-    # The offset body requires at least an hour.
-    # Could be "05" or "05:30"
-    # 1) parse 2 digits for hours
     if len(body) < 2:
         return False
     if not body[:2].isdigit():
@@ -736,15 +483,12 @@ def __validate_time_zone_extended(tz_str: str) -> bool:
     if not (0 <= offset_hour <= 23):
         return False
 
-    # If exactly 2 digits => done
     if len(body) == 2:
         return True
 
-    # If there's more, it should start with ':'
     if body[2] != ":":
         return False
 
-    # parse minutes
     minute_part = body[3:]
     if len(minute_part) != 2 or not minute_part.isdigit():
         return False
@@ -752,37 +496,15 @@ def __validate_time_zone_extended(tz_str: str) -> bool:
     return 0 <= offset_min <= 59
 
 
-# =================================
-# MAIN ISO FUNCTION
-# =================================
 def validate_iso8601(iso_string, split=True):
     """
-    Validates and optionally splits an ISO 8601 string in extended format.
+    Validate a basic or extended ISO timestamp.
 
-    This function attempts to validate the input string against one of the following formats:
-      - YYYY-MM-DDTHH:MM:SS
-      - YYYY-MM-DDTHH:MM:SS.ssssss
-      - YYYY-MM-DDTHH:MM:SS+HH:MM
-      - YYYY-MM-DDTHH:MM:SS-HH:MM
-
-    It first normalizes whitespace in the input, then uses a regex to ensure the string is in one of
-    the supported extended formats. If the regex matches, it further validates the string by attempting
-    to create a datetime object using dt.fromisoformat().
-
-    Parameters:
-        iso_string (str): The ISO 8601 date-time string to validate.
-        split (bool): If True, returns the split components instead of a Boolean.
-        keepT (bool): If True and split is True, includes "T" as its own element in the returned list.
-
-    Returns:
-        bool or list:
-          - If split is False: returns True if valid, False if invalid.
-          - If split is True: returns a list of the components if valid, or None/False if invalid.
+    With split=False, return a Boolean. With split=True, a valid timestamp
+    returns [date, "T", time]. Invalid input returns False or None.
     """
-    # Normalize whitespace in the input
     iso_string = " ".join(iso_string.split())
 
-    # Regex to match supported extended ISO 8601 formats:
     fromiso_regex = re.compile(
         r"^(?P<date>\d{4}-\d{2}-\d{2})T"
         r"(?P<time>\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?)"
@@ -791,7 +513,6 @@ def validate_iso8601(iso_string, split=True):
     match = fromiso_regex.match(iso_string)
     if match:
         try:
-            # Attempt to convert the string to a datetime object.
             dt.fromisoformat(iso_string)
             valid = True
         except ValueError:
@@ -799,8 +520,8 @@ def validate_iso8601(iso_string, split=True):
 
         if valid:
             if split:
-                parts = iso_string.split("T", 1)  # Split the string into date and time parts on the first 'T'.
-                return [parts[0], "T", parts[1]]  # Return three components: [date, "T", time]
+                parts = iso_string.split("T", 1)
+                return [parts[0], "T", parts[1]]
             else:
                 return True
         else:
@@ -808,52 +529,20 @@ def validate_iso8601(iso_string, split=True):
     else:
         result = _basic_iso8601(
             candidate=iso_string, split=split
-        )  # If the regex does not match, fallback to other methods.
+        )  # The fallback below handles extended forms outside the strict fromisoformat path.
         if not result:
             return _extended_iso8601(candidate=iso_string, split=split)
         return result
 
 
-# ────────────────────────────────────────────────────────────────────────────
-# ISO 8601 FORMAT DETECTION & PARSING (USED IN DateFormatFinder)
-# ────────────────────────────────────────────────────────────────────────────
-# This function is a key component of the `DateFormatFinder` class.
-#
-# Why It's Important:
-# - Detect ISO 8601 first to avoid the more expensive heuristic path.
-# - ISO 8601 is common in machine-generated timestamps (e.g., logs, APIs, databases).
-# - Regex-based matching is significantly faster than attempting to infer a format.
-#
-# How It Works:
-# - Return immediately when a known ISO 8601 format matches.
-# - The result is cached for efficiency, avoiding redundant analysis.
-# - Fall back to heuristic format detection when no ISO format matches.
 def iso8601strptime(iso_string, return_patched=False):
     """
-    Given an ISO 8601 date-time string with 'T' as the separator (e.g. '2025-03-05T14:30:00+05:30'),
-    returns a 2-tuple: (patched_iso_string, strptime_format)
+    Detect the strptime format for an ISO timestamp with a T separator.
 
-    The returned strptime_format can be used with:
-        df.strptime(patched_iso_string, strptime_format)
-
-    Notes / Limitations:
-      1) Offsets (like '+05:30') are handled as literal text in the format string.
-         The resulting datetime is naive (ignores the offset).
-      2) Fractional seconds are forced to 6 digits (padding or truncating).
-      3) Supported date forms for the left side are:
-           - 'YYYY-MM-DD' (extended date)
-           - 'YYYYMMDD'   (basic date)
-      4) Supported time forms for the right side are:
-           - basic: HH, HHMM, HHMMSS (optional fraction)
-           - extended: HH[:MM[:SS]] (optional fraction)
-      5) Timezone offset can be:
-           - Z
-           - +HH, +HHMM, +HH:MM
-           - -HH, -HHMM, -HH:MM
+    With return_patched=True, return the normalized input and format together.
+    Extra fractional digits and UTC offsets are represented as literals in the
+    format. The resulting datetime is naive.
     """
-    # --------------------------------------------------------------------
-    # 1) Split the string at 'T' => [date_part, time_part_with_offset]
-    # --------------------------------------------------------------------
     # Locate a `T` bounded by digits, matching the ISO validator.
     match_t = re.search(r"(?<=\d)T(?=\d)", iso_string)
     if not match_t:
@@ -862,85 +551,48 @@ def iso8601strptime(iso_string, return_patched=False):
     date_part = iso_string[: match_t.start()]
     time_part_and_offset = iso_string[match_t.end() :]
 
-    # --------------------------------------------------------------------
-    # 2) Detect if date_part is basic or extended
-    #    - extended => 'YYYY-MM-DD' (10 chars with 2 dashes at positions 4 and 7)
-    #    - basic => 'YYYYMMDD' (8 digits, no dashes)
-    # --------------------------------------------------------------------
     date_format = None
     if len(date_part) == 10 and date_part[4] == "-" and date_part[7] == "-":
-        # extended date => '%Y-%m-%d'
         date_format = "%Y-%m-%d"
     elif len(date_part) == 8 and date_part.isdigit():
-        # basic date => '%Y%m%d'
         date_format = "%Y%m%d"
     else:
         raise ValueError(f"Unrecognized date format in '{date_part}'.")
 
-    # Build the final format from its date, time, fraction, and offset components.
     final_format = date_format + "T"
 
-    # --------------------------------------------------------------------
-    # 3) Split the offset from the pure time
-    #    Possible offsets: Z, +HH, +HHMM, +HH:MM, -HH, -HHMM, -HH:MM
-    # --------------------------------------------------------------------
     offset_pattern = re.compile(r"(Z|[+\-]\d{2}(:?\d{2})?)$")
     offset_str = ""
     pure_time = time_part_and_offset
 
     off_match = offset_pattern.search(time_part_and_offset)
     if off_match:
-        offset_str = off_match.group(1)  # e.g. '+05:30', '-0530', 'Z'
+        offset_str = off_match.group(1)
         pure_time = time_part_and_offset[: off_match.start()]
 
-    # --------------------------------------------------------------------
-    # 4) Detect fraction in the time portion
-    #    e.g. '14:30:00.123' or '143000,1234567'
-    # --------------------------------------------------------------------
     frac_match = re.search(r"[.,](\d+)$", pure_time)
     fraction_digits = 0
     if frac_match:
         fraction_digits = len(frac_match.group(1))
 
-    # Normalize fractional seconds to the six digits accepted by `strptime`.
     patched_pure_time = pure_time
 
-    # --------------------------------------------------------------------
-    # 5) Identify if time is basic or extended
-    #    - extended => up to 2 colons => e.g. 'HH:MM', 'HH:MM:SS'
-    #    - basic => no colons => 'HH', 'HHMM', 'HHMMSS'
-    # --------------------------------------------------------------------
     colon_count = pure_time.count(":")
-
-    # Determine the base time format before adding fractions and offsets.
-    # Cases:
-    #   extended, 2 colons => '%H:%M:%S'
-    #   extended, 1 colon => '%H:%M'
-    #   extended, 0 colons => not extended => basic
-    #   basic => e.g. 'HH' (2 digits), 'HHMM' (4 digits), 'HHMMSS' (6 digits)
     base_time_format = None
-
-    # A helper that gives the length ignoring fraction
-    # e.g. '14:30:00.123' -> ignoring fraction => '14:30:00' => length=8
-    # Remove the fractional portion before determining the base format.
     if fraction_digits > 0:
-        # remove the fraction part from pure_time
         frac_sep_pos = re.search(r"[.,]", pure_time).start()
         core_time = pure_time[:frac_sep_pos]
     else:
         core_time = pure_time
 
     if colon_count >= 1:
-        # extended
         if colon_count == 2:
             base_time_format = "%H:%M:%S"
         elif colon_count == 1:
             base_time_format = "%H:%M"
         else:
-            # theoretically colon_count could be >2 if invalid
             raise ValueError(f"Invalid extended time format: '{pure_time}'")
     else:
-        # basic => no colons
         length_core = len(core_time)
         if length_core == 2:
             base_time_format = "%H"
@@ -949,15 +601,9 @@ def iso8601strptime(iso_string, return_patched=False):
         elif length_core == 6:
             base_time_format = "%H%M%S"
         else:
-            # unknown
             raise ValueError(f"Cannot determine basic time format for '{core_time}'")
 
-    # --------------------------------------------------------------------
-    # 6) If fraction is present => add ".%f" to the format
-    # Patch the input to the six fractional digits represented by `%f`.
-    # --------------------------------------------------------------------
-
-    # Snippet: "Shoe-horn" approach if fraction > 6 digits
+    # Use %f for up to six fractional digits and treat any remaining digits as literals.
     if fraction_digits > 0:
         frac_format = ".%f"
         patched_pure_time = patched_pure_time.replace(",", ".")
@@ -966,19 +612,13 @@ def iso8601strptime(iso_string, return_patched=False):
         actual_frac_len = len(patched_pure_time) - (dot_pos + 1)
 
         if actual_frac_len < 6:
-            # Pad with zeros
             needed = 6 - actual_frac_len
             patched_pure_time += "0" * needed
         elif actual_frac_len > 6:
-            # "Shoe-horn" leftover digits in the format
             leftover_count = actual_frac_len - 6
-            # leftover_str => the extra digit(s) beyond 6
-            leftover_str = patched_pure_time[-leftover_count:]  # e.g. '7', '78', etc.
-            # Remove them from the main string so that only 6 digits remain in the fraction
+            leftover_str = patched_pure_time[-leftover_count:]
             patched_pure_time = patched_pure_time[:-leftover_count]
 
-            # Example: If we had .1234567 => .%f7
-            # If we had .12345678 => .%f78
             frac_format = f".%f{leftover_str}"
     else:
         frac_format = ""
@@ -986,30 +626,17 @@ def iso8601strptime(iso_string, return_patched=False):
     time_format = base_time_format + frac_format
     final_format += time_format
 
-    # --------------------------------------------------------------------
-    # Preserve non-empty offsets as literal text.
-    #    e.g. +05:30 => add '+05:30' to the format
-    #    e.g. 'Z' => add 'Z' to the format
-    #
-    # NOTE: This means strptime won't parse offset logically
-    #       It just matches it as literal text
-    # --------------------------------------------------------------------
     if offset_str:
         # Offsets remain literal because using `%H` and `%M` again would redefine
         # `strptime` fields already present in the time portion.
-        final_format += offset_str  # e.g. '+05:30'
-        # Preserve the original offset text in the patched time.
+        final_format += offset_str
         patched_time_part = patched_pure_time + offset_str
     else:
         patched_time_part = patched_pure_time
 
-    # --------------------------------------------------------------------
-    # 8) Build the patched iso_string => date_part + "T" + patched_time_part
-    # --------------------------------------------------------------------
     patched_iso_string = date_part + "T" + patched_time_part
     result = (patched_iso_string, final_format) if return_patched else final_format
 
-    # Test Format before returning
     try:
         _test_format = dt.strptime(iso_string, final_format)
         if _test_format:
@@ -1018,48 +645,16 @@ def iso8601strptime(iso_string, return_patched=False):
         pass
 
 
-# ────────────────────────────────────────────────────────────────────────────
-# PREDEFINED DATE & TIME FORMATS FOR DETECTION
-# ────────────────────────────────────────────────────────────────────────────
-# This class provides a collection of commonly used date and time formats
-# for use in DateFormatFinder. The formats are structured into:
-#
-# Dates - Standard date formats (YYYY-MM-DD, MM/DD/YY, etc.).
-# Times - Various time formats (HH:MM, HH:MM:SS, 12-hour with AM/PM, etc.).
-# Unique - Special formats, including ordinal dates and phrases.
-# Precomputed - Formats expanded with alternative separators for flexibility.
-#
-# The `DateFormatFinder` class relies on these formats to detect and standardize
-# various date-time representations efficiently.
 class DateFormatLibrary:
     """
-    A predefined collection of **date and time formats** used by `DateFormatFinder`
-    to parse and detect various date-time representations.
+    Group format candidates by date, time, and special forms.
 
-    ### **Key Features:**
-    - Organizes date-time formats into:
-      - `dates`: Standard date formats.
-      - `times`: Common time formats.
-      - `unique`: Special formats (e.g., ordinal dates).
-      - `precomputed`: Expanded versions with different separators (`/`, `.`, `-`, etc.).
-    - Used by **DateFormatFinder** to efficiently **match input strings** to valid formats.
-    - Supports **multiple locales and variations** of date and time notation.
-
-    ---
-
-    ### **Usage in `DateFormatFinder`**
-    - `DateFormatFinder` calls `self.formats.Dates()` to retrieve standard date formats.
-    - During detection, `DateFormatFinder` iterates through `self.formats.Precomputed()`
-      to check for multiple format variations.
-    - Used to **match** and **parse** date-time strings more effectively.
+    Precompute separator variants for the format detector.
     """
 
     def __init__(self):
         """Initializes predefined date, time, and special formats for `DateFormatFinder`."""
         # --------------------------------------------------------------------
-        # Common Date Formats
-        # - Includes both numeric and named month formats.
-        # - Supports multiple region-specific layouts (US, EU, ISO).
         # --------------------------------------------------------------------
         self.dates = [
             "%m/%d/%y",
@@ -1084,9 +679,6 @@ class DateFormatLibrary:
         ]
 
         # --------------------------------------------------------------------
-        # Common Time Formats
-        # - Includes 24-hour and 12-hour (AM/PM) formats.
-        # - Supports timezone-aware formats (`%z`, `%Z`).
         # --------------------------------------------------------------------
         self.times = [
             "%H",
@@ -1128,9 +720,6 @@ class DateFormatLibrary:
         ]
 
         # --------------------------------------------------------------------
-        # Unique Date Formats
-        # - Covers ordinal dates, weekdays, abbreviated forms.
-        # - Useful for natural language date parsing.
         # --------------------------------------------------------------------
         self.unique = [
             "%A the %dth of %B, %Y",
@@ -1193,7 +782,6 @@ class DateFormatLibrary:
         ]
 
         # --------------------------------------------------------------------
-        # 4 Precomputed Formats with Alternative Separators
         # --------------------------------------------------------------------
         self.all_formats = self.dates + self.times + self.unique
         self.precomputed = self._precompute_with_separators()
@@ -1223,48 +811,108 @@ class DateFormatLibrary:
         return self.precomputed
 
 
-##━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-## MAIN: DATE FORMAT FINDER CLASS
-##━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-##
-## Purpose:
-##   The `DateFormatFinder` class is designed to intelligently detect and
-##   construct `strptime`-compatible format strings for a wide range of
-##   date-time inputs.
-##
-## Core Features:
-##   ISO 8601 Detection:							Quickly identifies machine-generated timestamps.
-##   Time Component Recognition:			Separates and detects time values.
-##   Timezone Handling: 							Supports named and offset-based time zones (`UTC`, `EST`, `+05:30`).
-##   Ordinal Suffix Removal:					Cleans formats like `"5th"` → `"5"`.
-##   Weekday Preservation:						Recognizes and maintains weekdays (`Monday, Jan 1, 2023`).
-##   Caching for Performance: Successful formats are stored to optimize future lookups.
-##
-## How It Works:
-##   1 -->  Cleans and normalizes input.
-##   2 -->  Checks for ISO 8601 format first (fastest detection method).
-##   3 -->  ️Identifies and removes timezones for separate parsing.
-##   4 -->  ️Matches against known format patterns using regex and heuristics.
-##   5 -->  ️Caches successful detections to improve performance.
-##
-##━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+_ISO_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{8}")
+_ISO_DATETIME_START = re.compile(r"(?:[0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{8})T[0-9]", re.IGNORECASE)
+_NUMERIC_DATE = re.compile(r"([0-9]{1,4})([/ .-])([0-9]{1,4})(?:([/ .-])([0-9]{1,4}))?")
+_NAMED_PARTIAL_DATE = ("%B %d", "%d %B", "%b %d", "%d %b")
+_YEAR_DIRECTIVES = {"%Y", "%y", "%G"}
+
+
+def _date_directives(fmt):
+    return set(re.findall(r"%%|%[A-Za-z]", fmt))
+
+
+def _has_year(fmt):
+    return bool(_date_directives(fmt) & _YEAR_DIRECTIVES)
+
+
+def _is_partial_calendar_format(fmt):
+    fields = _date_directives(fmt)
+    return not fields & _YEAR_DIRECTIVES and bool(fields & {"%m", "%b", "%B", "%d", "%j"})
+
+
+def _read_date(text, fmt, year=None):
+    if year is not None or "%d" in fmt:
+        fields = _date_directives(fmt)
+        if not fields & _YEAR_DIRECTIVES and (year is not None or "%d" in fields):
+            # Make strptime's historical default explicit when no year was selected.
+            year = 1900 if year is None else year
+            return dt.strptime(f"{text}|{year:04d}", fmt + "|%Y")
+    return dt.strptime(text, fmt)
+
+
+def _parse_input_date(text, fmt, options, default_year=None):
+    if options.numeric_policy or options.reference_date is not None:
+        text = " ".join(text.split())
+    if options.reference_date is not None:
+        default_year = options.reference_date.year
+    year = default_year if options.missing_year == "legacy" else None
+    if _is_partial_calendar_format(fmt):
+        year = _year_for_partial_date(options, default_year, text)
+    try:
+        return _read_date(text, fmt, year)
+    except ValueError as exc:
+        if year is not None and not _has_year(fmt):
+            raise DateParseError(f"{text!r} is not a valid date in {year}.") from exc
+        raise
+
+
+def _numeric_date_format(text, options):
+    if _ISO_DATE.fullmatch(text):
+        # Fixed slices avoid strptime accepting variable-width numeric fields.
+        digits = text.replace("-", "")
+        try:
+            dt(int(digits[:4]), int(digits[4:6]), int(digits[6:]))
+        except ValueError as exc:
+            raise DateParseError(f"Invalid ISO date {text!r}.") from exc
+        return "%Y-%m-%d" if "-" in text else "%Y%m%d"
+    match = _NUMERIC_DATE.fullmatch(text)
+    if match is None:
+        return None
+
+    first, first_sep, second, second_sep, third = match.groups()
+    two_fields = third is None
+    values = (first, second) if two_fields else (first, second, third)
+    if two_fields and any(len(value) > 2 for value in values):
+        # Leave year/month and month/year forms to the existing detector.
+        return None
+    year = _year_for_partial_date(options, 2000, text) if two_fields else None
+    codes = {"M": "%m", "D": "%d", "Y": "%Y"}
+    formats = {}
+    orders = (options.order,) if options.order else _DATE_ORDERS
+    for order in orders:
+        layout = order.replace("Y", "") if two_fields else order
+        year_width = 4 if two_fields else len(values[order.index("Y")])
+        if year_width not in (2, 4) or any(len(v) > 2 for v, field in zip(values, layout) if field != "Y"):
+            continue
+        fields = ["%y" if field == "Y" and year_width == 2 else codes[field] for field in layout]
+        fmt = fields[0] + first_sep + fields[1]
+        if not two_fields:
+            fmt += second_sep + fields[2]
+        try:
+            parsed = _read_date(text, fmt, year)
+        except ValueError:
+            continue
+        formats.setdefault(parsed.date(), fmt)
+
+    if not formats:
+        msg = f"Invalid date {text!r} for {options.order} order." if options.order else f"Invalid date {text!r}."
+        raise DateParseError(msg)
+    if len(formats) > 1 and options.ambiguity == "raise":
+        raise AmbiguousDateError(text, formats)
+    return next(iter(formats.values()))
+
+
+def _is_explicit_numeric_date(text):
+    return bool(_ISO_DATE.fullmatch(text) or _NUMERIC_DATE.fullmatch(text))
+
+
 class DateFormatFinder:
-    """
-    A powerful class for detecting and reconstructing date-time format strings.
+    """Detect strptime-compatible date and time formats."""
 
-    This class attempts to infer the correct `strptime`-compatible format string
-    for a given date-time input. It intelligently handles:
-    """
-
-    successful_formats: ClassVar[dict] = {}
-    historical_formats: ClassVar[set] = set()
-
-    def __init__(self, old_sep="/"):
+    def __init__(self):
         self.formats = DateFormatLibrary()
-        self.old_sep = old_sep
-        self.day_suffix = None
 
-    # ──── GENERATING FORMAT VARIANTS ────────────────────────────────────────────────────────────────────────────────
     def _format_candidates(self, fmt):
         """
         Given a format string, generate a list of candidate formats
@@ -1272,45 +920,30 @@ class DateFormatFinder:
         """
         alternate_map = {
             "%z": "%Z",
-            "%Z": "%z",  # Timezone specifier swaps
+            "%Z": "%z",
             "%a": "%A",
-            "%A": "%a",  # Weekday abbreviations
+            "%A": "%a",
             "%b": "%B",
-            "%B": "%b",  # Month abbreviations
+            "%B": "%b",
             "%y": "%Y",
-            "%Y": "%y",  # Year short/long swaps
+            "%Y": "%y",
         }
-        candidates = {fmt}
+        candidates = [fmt]
         for spec, alt in alternate_map.items():
-            new_candidates = set()
-            for candidate in candidates:
+            for candidate in tuple(candidates):
                 if spec in candidate and alt not in candidate:
-                    new_candidates.add(candidate.replace(spec, alt))
-            candidates |= new_candidates
-        return list(candidates)
+                    variant = candidate.replace(spec, alt)
+                    if variant not in candidates:
+                        candidates.append(variant)
+        return candidates
 
-    # ──── CLEANING DATE STRING INPUT ────────────────────────────────────────────────────────────────────────────────
-    def _remove_ordinal_suffixes(self, date_string):
-        """
-        Remove ordinal suffixes (st, nd, rd, th) from day numbers,
-        but capture them so we can re-inject into the final format later.
-
-        E.g. "May 14th, 2022" -> "May 14, 2022"
-        Also sets self.day_suffix = 'th' if found in '14th'.
-        """
-
-        def _replacer(match):
-            day_num = match.group(1)  # e.g. '14'
-            suffix = match.group(2)  # e.g. 'th', 'rd', 'st', etc.
-            self.day_suffix = suffix  # store for later
-            return day_num  # remove the suffix from the actual string
-
-        # Regex captures a numeric day plus one of (st|nd|rd|th).
+    @staticmethod
+    def _remove_ordinal_suffixes(date_string):
         pattern = re.compile(r"(\d+)(st|nd|rd|th)", re.IGNORECASE)
-        return pattern.sub(_replacer, date_string)
+        matches = list(pattern.finditer(date_string))
+        return pattern.sub(r"\1", date_string), matches[-1][2] if matches else None
 
-    # ──── FORMAT DETECTION AND SEARCH ────────────────────────────────────────────────────────────────────────────────
-    def generate_formats(self, date_str, datetime_formats):
+    def generate_formats(self, date_str, datetime_formats, partial_year=None):
         """
         Try to parse the date_str using each format candidate.
         For formats with a timezone specifier, try both the given format and its alternative.
@@ -1318,13 +951,14 @@ class DateFormatFinder:
         for fmt in datetime_formats:
             for candidate in self._format_candidates(fmt):
                 try:
-                    dt.strptime(date_str, candidate)
+                    year = partial_year if partial_year is not None and _is_partial_calendar_format(candidate) else None
+                    _read_date(date_str, candidate, year)
                     return candidate
                 except ValueError:
                     continue
         return None
 
-    def try_formats(self, formats, substring, local_seen):
+    def try_formats(self, formats, substring, local_seen, partial_year=None):
         """
         Iterates through given formats and attempts to match `substring`.
         Also checks precomputed formats to maximize detection accuracy.
@@ -1332,66 +966,29 @@ class DateFormatFinder:
         for fmt in formats:
             if (fmt, substring) in local_seen:
                 continue
-            result = self.generate_formats(substring, [fmt])
+            result = self.generate_formats(substring, [fmt], partial_year)
             local_seen.add((fmt, substring))
             if result:
                 return result
         for fmt in self.formats.Precomputed():
             if (fmt, substring) in local_seen:
                 continue
-            result = self.generate_formats(substring, [fmt])
+            result = self.generate_formats(substring, [fmt], partial_year)
             local_seen.add((fmt, substring))
             if result:
                 return result
         return None
 
-    # ──── CORE DETECTION LOGIC ────────────────────────────────────────────────────────────────────────────────
-    def _search_scalar(self, date_string):
-        """
-        The core function for parsing a single date string.
-        - Cleans input
-        - Checks for ISO 8601
-        - Detects timezones
-        - Caches results for performance
-        """
-        # Store the exact original input for caching
-        raw_input = date_string
+    # The package reuses one finder and the cache retains at most 2,048 entries.
+    @lru_cache(maxsize=2048)  # noqa: B019
+    def _search_scalar(self, date_string, options):
+        """Detect and cache the format for one input and its parsing settings."""
+        # Detect yearless February 29 before validating against the supplied year.
+        partial_year = 2000 if options.missing_year != "legacy" or options.reference_date is not None else None
 
-        # ───────────────────────────────────────────────────────────────
-        # Special Case: Abbreviated Month Names (e.g., "Apr", "Feb", "Jun")
-        # ───────────────────────────────────────────────────────────────
-        # * Why This Is Needed:
-        # - Very short inputs like "Apr" or "Dec" are *valid* date indicators,
-        #   but they don't contain enough context (like a day or year) to match
-        #   standard date formats like "%b %d" or "%Y-%m-%d".
-        # - These standalone inputs often occur in real-world cases:
-        #   ▪ grouping logic in reports (e.g. "by Apr")
-        #   ▪ month filters in dashboards
-        #   ▪ column headers in spreadsheet tables
-        #
-        # * Why the Normal Logic Fails:
-        # - The current search logic is designed to match full date/time
-        #   patterns using strptime-compatible formats.
-        # - It relies on having *at least* day or year data to anchor the pattern.
-        # - Inputs like "Apr" fail because there’s no format like `"%b"` by itself
-        #   in the `DateFormatLibrary` formats — and even if there were, matching
-        #   just a month name with strptime is fragile.
-        #
-        # * Design Choice:
-        # - Three-character inputs may be month abbreviations and take a fast path.
-        # - This avoids unnecessary format searching and provides a clean escape.
-        # - A standalone abbreviation such as "Apr" is treated as a month.
-        #   to refer to the month — not an ambiguous term.
-        #
-        # * Future-Proofing:
-        # - This avoids accidental matches to unrelated precomputed formats.
-        # - Numeric standalone months require separate validation and are not handled here.
-        #   this pattern gives us a clean place to hook in that logic.
-
-        ## if len(raw_input) == 3:
-        if len(" ".join(raw_input.split())) == 3:
+        # Handle standalone month abbreviations before searching other formats.
+        if len(" ".join(date_string.split())) == 3:
             try:
-                # Build a lowercase map of month abbreviations
                 month_abbr_to_full = {
                     month[:3].lower(): month
                     for month in [
@@ -1409,158 +1006,79 @@ class DateFormatFinder:
                         "December",
                     ]
                 }
-                # If the input matches a known 3-letter abbreviation, return %b
-                normalized_month = " ".join(raw_input.split()).lower()
+                normalized_month = " ".join(date_string.split()).lower()
                 if normalized_month in month_abbr_to_full:
-                    return "%b"  # This directly maps to abbreviated month format in strptime
+                    return "%b"
             except (AttributeError, TypeError):
-                pass  # If it doesn't match, continue with the rest of the pipeline
+                pass
 
-        # Reset the suffix for each new call
-        self.day_suffix = None
-
-        # --------------------------------------------------------------------
-        # Step 0: Normalize the date string.
-        # - Remove extra spaces (double spaces, leading/trailing, etc.)
-        # - Remove ordinal suffixes like 'st', 'nd', 'rd', 'th' (e.g., '5th' → '5')
-        # This ensures cleaner input for all downstream parsing.
-        # --------------------------------------------------------------------
         date_string = " ".join(date_string.split())
-        date_string = self._remove_ordinal_suffixes(date_string)
+        date_string, day_suffix = self._remove_ordinal_suffixes(date_string)
 
-        # --------------------------------------------------------------------
-        # Step 1: Fast path - check for ISO 8601 format.
-        #
-        # ISO 8601 (like "2025-03-05T14:30:00") is a **well-defined standard**.
-        # Early detection avoids the more expensive heuristic path.
-        #
-        # This is particularly useful because:
-        # - ISO 8601 is common in machine-generated data.
-        # - It's faster to match against a known regex than trying to infer.
-        #
-        # Cache formats recognized by `iso8601strptime` immediately
-        # and return — no further analysis needed.
-        #
-        # A non-match falls through to the regular heuristics.
-        # --------------------------------------------------------------------
+        # Check ISO timestamps before searching heuristic formats.
         try:
             _is_iso = iso8601strptime(date_string)
             if _is_iso:
-                DateFormatFinder.successful_formats[raw_input] = (_is_iso, None, None)
-                return _is_iso  # Done if it's ISO.
+                return _is_iso
         except (TypeError, ValueError):
-            # Parsing errors indicate non-ISO input and fall through to heuristics.
             pass
+        if options.numeric_policy and _ISO_DATETIME_START.match(date_string):
+            raise DateParseError(f"Invalid ISO date or time {date_string!r}.")
 
-        # --------------------------------------------------------------------
-        # Step 2: Timezone Detection.
-        #
-        # If the string ends with a known timezone abbreviation (like 'UTC' or 'EST'),
-        # remove it temporarily for format detection and restore it afterward.
-        # --------------------------------------------------------------------
+        # Remove a trailing named zone during format matching and restore it as a literal.
         tz_pattern = r"\b(" + "|".join(re.escape(tz) for tz in tz_dict) + r")\b\s*$"
         tz_match = re.search(tz_pattern, date_string, re.IGNORECASE)
         tz_literal = None
         if tz_match:
             tz_literal = tz_match.group(1)
-            # Remove that timezone portion for the main parse
             date_string = date_string[: tz_match.start()].rstrip()
 
-        # --------------------------------------------------------------------
-        # Step 3: Check Cache.
-        #
-        # Reuse a format cached for this exact input.
-        # reuse the cached format to save processing time.
-        #
-        # Note: Since ISO 8601 formats are cached directly in Step 1,
-        # they won't reach this point.
-        # --------------------------------------------------------------------
-        if raw_input in DateFormatFinder.successful_formats:
-            cached_format, cached_date, cached_time = DateFormatFinder.successful_formats[raw_input]
-            # Verify that cached_format still works
-            if self.generate_formats(date_string, [cached_format]):
-                final_format = None
-                final_format = cached_format
+        def find_date_format(text):
+            if options.numeric_policy:
+                fmt = _numeric_date_format(text, options)
+                if fmt:
+                    return fmt
+            if partial_year is not None:
+                # Recognize the month and day before legacy month/year heuristics.
+                for fmt in _NAMED_PARTIAL_DATE:
+                    try:
+                        _read_date(text, fmt, partial_year)
+                    except ValueError:
+                        continue
+                    return fmt
+            local_seen = set()
+            fmt = self.try_formats(self.formats.Dates(), text, local_seen, partial_year)
+            return fmt or self.try_formats(self.formats.Unique(), text, local_seen, partial_year)
 
-                if tz_literal:
-                    # Replace or append the timezone literal if needed
-                    if "%Z" in final_format:
-                        final_format = final_format.replace("%Z", tz_literal)
-                    elif "%z" in final_format:
-                        final_format = final_format.replace("%z", tz_literal)
-                    else:
-                        final_format += " " + tz_literal
-
-                    if final_format:
-                        final_format = " ".join(final_format.split())
-
-                # Reapply ordinal suffix if one was found.
-                if self.day_suffix:
-                    suffix_lower = self.day_suffix.lower()
-                    if "%d" in final_format:
-                        final_format = final_format.replace("%d", f"%d{suffix_lower}")
-
-                # Cache back under the **original input** (with suffixes), not the cleaned string.
-                DateFormatFinder.successful_formats[raw_input] = (final_format, cached_date, cached_time)
-                return final_format
-
-            # If it no longer works, remove from cache and record it
-            del DateFormatFinder.successful_formats[raw_input]
-            DateFormatFinder.historical_formats.add(cached_format)
-
-        # --------------------------------------------------------------------
-        # Step 4: Check for Leading Weekday.
-        #
-        # If the string starts with a weekday name (like 'Mon' or 'Monday'),
-        # determine whether it uses `%a` or `%A`,
-        # and remove it from the string so the core date-time detection
-        # doesn't get confused.
-        # --------------------------------------------------------------------
+        # Separate a leading weekday so the date candidates can match the remaining text.
         weekday_format_str = ""
         matched_weekday = None
         matched_sep = ""
-
         weekday_match = _WEEKDAY_DETECTION_RE.match(date_string)
         if weekday_match:
-            matched_weekday = weekday_match.group("weekday")  # e.g. "Fri" or "Friday"
-            matched_sep = weekday_match.group("sep") or ""  # e.g. "," or " "
-            # Remove the matched portion (and trailing space) from the front
+            matched_weekday = weekday_match.group("weekday")
+            matched_sep = weekday_match.group("sep") or ""
             date_string = date_string[weekday_match.end() :].lstrip()
 
-            # Decide whether to use "%a" or "%A" based on length
             if len(matched_weekday) <= 3:
-                # Abbreviated weekday
                 weekday_format_str = "%a"
             else:
-                # Full weekday
                 weekday_format_str = "%A"
-
-            # If there's a comma or space (like "Fri, " or "Fri "), include it literally in the pattern
-            # so the parser won't choke on leftover punctuation
             if matched_sep:
                 weekday_format_str += matched_sep
 
-            # Preserve the space in inputs such as "Fri, 23-Aug-2024"
-            # That implies the final pattern looks like "%a, %d-%b-%Y"
-            # so "Friday 05-Feb-2024" becomes "%A %d-%b-%Y".
+            # Preserve the spacing after a captured weekday separator, as in Fri, 23-Aug-2024.
             if matched_sep:
                 weekday_format_str += " "
-
-        # Split inputs with a time portion; otherwise process them as date-only.
         if _get_time_components(date_string):
-            date_only = _TIME_DETECTION_RE.sub("", date_string).strip()  # leftover is "pure date"
+            date_only = _TIME_DETECTION_RE.sub("", date_string).strip()
             time_matches = [m.group(0) for m in _TIME_DETECTION_RE.finditer(date_string)]
             time_string = " ".join(time_matches).strip()
 
-            # Try date formats on date_only
-            local_seen_date = set()
-            date_format = self.try_formats(self.formats.Dates(), date_only, local_seen_date)
-            if not date_format:
-                date_format = self.try_formats(self.formats.Unique(), date_only, local_seen_date)
+            date_format = find_date_format(date_only)
             if not date_format:
                 raise ValueError("No matching date format found for the date part.")
 
-            # Try time formats on time_string
             ampm_match = re.search(r"(?i)\b(?:AM|PM)\b", time_string)
             if ampm_match:
                 # Restrict candidates according to whether the visible hour requires 24-hour time.
@@ -1588,7 +1106,6 @@ class DateFormatFinder:
                     break
 
             # For AM/PM input, fall back to precomputed 12-hour candidates.
-            # ------------------------------------------------------------------------------------
             if not time_format:
                 fallback_formats = (
                     [fmt for fmt in self.formats.Precomputed() if "%p" in fmt and "%I" in fmt]
@@ -1606,14 +1123,11 @@ class DateFormatFinder:
             if not time_format:
                 raise ValueError("No matching time format found for the time part.")
 
-            # Combine date + time
             combined_format = None
             combined_format = f"{date_format} {time_format}"
-            # Prepend the weekday format when present.
             if matched_weekday:
                 combined_format = weekday_format_str + combined_format
 
-                # Validate the original text with its weekday.
                 test_string = matched_weekday + matched_sep
                 if matched_sep:
                     test_string += " "
@@ -1623,11 +1137,8 @@ class DateFormatFinder:
                 if tz_literal:
                     test_string += " " + tz_literal
 
-                # If this fails, it will raise ValueError; if success, all is good.
                 self.generate_formats(test_string.strip(), [combined_format])
 
-            # 5.01) TIMEZONE LITERAL
-            # --------------------------------------------------------------------------------------
             if tz_literal:
                 if "%Z" in combined_format:
                     combined_format = combined_format.replace("%Z", tz_literal)
@@ -1638,37 +1149,23 @@ class DateFormatFinder:
                 if combined_format:
                     combined_format = " ".join(combined_format.split())
 
-            # 5.02) Cache and return
-            # --------------------------------------------------------------------------------------
             # Restore a captured ordinal suffix such as `5th`.
-            if self.day_suffix:
-                suffix_lower = self.day_suffix.lower()
+            if day_suffix:
+                suffix_lower = day_suffix.lower()
                 if "%d" in combined_format:
                     combined_format = combined_format.replace("%d", f"%d{suffix_lower}")
-            DateFormatFinder.successful_formats[raw_input] = (combined_format, date_only, time_string)
             return combined_format
 
-        # --------------------------------------------------------------------
-        # Step 6: Date-Only Handling.
-        #
-        # Date-only input uses the date candidates directly.
-        # --------------------------------------------------------------------
         else:
-            # No time portion → just parse as date
-            local_seen = set()
-            date_format = self.try_formats(self.formats.Dates(), date_string, local_seen)
-            if not date_format:
-                date_format = self.try_formats(self.formats.Unique(), date_string, local_seen)
+            date_format = find_date_format(date_string)
             if not date_format:
                 raise ValueError("No matching format found for the given date string.")
 
             final_format = None
             final_format = date_format
-            # Prepend weekday if present
             if matched_weekday:
                 final_format = weekday_format_str + final_format
 
-                # Validate
                 test_string = matched_weekday + matched_sep
                 if matched_sep:
                     test_string += " "
@@ -1677,7 +1174,6 @@ class DateFormatFinder:
                     test_string += " " + tz_literal
                 self.generate_formats(test_string.strip(), [final_format])
 
-            # Apply timezone literal if found
             if tz_literal:
                 if "%Z" in final_format:
                     final_format = final_format.replace("%Z", tz_literal)
@@ -1690,50 +1186,37 @@ class DateFormatFinder:
                     final_format = " ".join(final_format.split())
 
             # Restore a captured ordinal suffix such as `5th`.
-            if self.day_suffix:
-                suffix_lower = self.day_suffix.lower()
+            if day_suffix:
+                suffix_lower = day_suffix.lower()
                 if "%d" in final_format:
                     final_format = final_format.replace("%d", f"%d{suffix_lower}")
 
-            # Cache result
-            DateFormatFinder.successful_formats[raw_input] = (final_format, date_string, None)
             return final_format
 
-    def search(self, date_input):
+    def search(self, date_input, options=_DEFAULT_SETTINGS):
         """
-        A single entry point for:
-                - Strings
-                - Lists, sets, tuples
-                - Pandas Series
-                - Dictionaries (per key)
+        Detect one format or map detection over a collection.
 
-        The output is converted back into the same type as the input.
+        Preserve the container type when possible, including a Series index.
         """
-        # 1) If it's a scalar string, handle normally.
         if isinstance(date_input, str):
-            return self._search_scalar(date_input)
+            return self._search_scalar(date_input, options)
 
-        # 2) If it's a pandas Series, process each element and rebuild a Series
         if isinstance(date_input, panda.Series):
             original_index = date_input.index
             date_input = date_input.astype(str)
-            results = [self._search_scalar(item) for item in date_input]
+            results = [self._search_scalar(item, options) for item in date_input]
             return panda.Series(results, index=original_index, dtype=object)
 
-        # 3) If it's a dictionary, do a dictionary comprehension
         if isinstance(date_input, dict):
-            return {k: self._search_scalar(v) for k, v in date_input.items()}
+            return {k: self._search_scalar(v, options) for k, v in date_input.items()}
 
-        # 4) For all other iterables, process them as follows:
         try:
-            # Save the original type for later reconstruction.
             original_type = type(date_input)
-            results = [self._search_scalar(item) for item in date_input]
+            results = [self._search_scalar(item, options) for item in date_input]
         except TypeError:
-            # Not iterable, so treat it as scalar.
-            return self._search_scalar(str(date_input))
+            return self._search_scalar(str(date_input), options)
 
-        # 5) Rebuild the output in the same format as the input.
         if isinstance(date_input, list):
             return results
         elif isinstance(date_input, tuple):
@@ -1743,7 +1226,6 @@ class DateFormatFinder:
         elif isinstance(date_input, num.ndarray):
             return num.array(results, dtype=object)
         else:
-            # Fallback: try to cast results to the original type
             try:
                 return original_type(results)
             except Exception:
@@ -1752,8 +1234,7 @@ class DateFormatFinder:
 
     @staticmethod
     def clear_cache():
-        DateFormatFinder.successful_formats.clear()
-        DateFormatFinder.historical_formats.clear()
+        DateFormatFinder._search_scalar.cache_clear()
 
 
 DateTimeScan = DateFormatFinder()

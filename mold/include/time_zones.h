@@ -1,4 +1,3 @@
-// time_zones.h
 #ifndef TIME_ZONES_H
 #define TIME_ZONES_H
 

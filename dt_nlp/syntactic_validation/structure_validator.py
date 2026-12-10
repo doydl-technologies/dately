@@ -1,29 +1,17 @@
 #
 # DOYDL's Temporal Parsing & Normalization Engine — dately
 #
-# The `dately` module is a deterministic engine for parsing, resolving, and normalizing
-# temporal expressions across both natural and symbolic language contexts — built for NLP
-# workflows, cross-platform date handling, and fine-grained temporal reasoning.
+# A deterministic engine for parsing, resolving, and normalizing
+# natural and symbolic temporal expressions through structured
+# tokenization, grammatical analysis, and rule-based semantic
+# composition.
 #
-# Designed with formal grammatical rigor, `dately` interprets phrases like “first five days of next month,”
-# “Q3 of last year,” and “April 3” — handling cardinal/ordinal resolution, anchored structures, and
-# ambiguous or implicit references with linguistic sensitivity.
+# Copyright (c) 2024-2026 DOYDL Technologies.
 #
-# The engine combines structured tokenization, symbolic transformation, and rule-based semantic
-# composition to support precision across tasks such as entity recognition, information extraction,
-# and temporal normalization in noisy or informal text.
-#
-# It guarantees invertibility, transparency, and cross-platform consistency, resolving platform-specific
-# formatting differences (e.g. Windows vs. Unix) while maintaining NLP-grade flexibility for English-language
-# temporal constructions.
-#
-# Whether embedded in intelligent agents, ETL pipelines, or legal/medical NLP systems, `dately` brings
-# clarity and structure to temporal meaning — bridging symbolic logic with real-world language.
-#
-# Copyright (c) 2024 by DOYDL Technologies. All rights reserved.
+# SPDX-License-Identifier: MIT
 #
 # Permission is hereby granted, free of charge, to any person obtaining a copy
-# of this software and associated documentation files (the “Software”), to deal
+# of this software and associated documentation files (the "Software"), to deal
 # in the Software without restriction, including without limitation the rights
 # to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
 # copies of the Software, and to permit persons to whom the Software is
@@ -32,7 +20,7 @@
 # The above copyright notice and this permission notice shall be included in all
 # copies or substantial portions of the Software.
 #
-# THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 # IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
 # FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
 # AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
@@ -42,35 +30,11 @@
 #
 
 """
-Understanding the Module
-──────────────────────────────────────────────
-This module orchestrates the structural validation of temporal expressions
-through a majority-voting system across five primary syntactic structures:
-anchoring, containment, intersection, compound, and relative. It serves as
-a control layer that interprets input tokens, scores structural dominance,
-and validates their syntactic integrity using specialized rule-based checks.
+Classify tokenized expressions as anchoring, containment, intersection,
+compound, or relative.
 
-Role in the NLP Pipeline:
-──────────────────────────────────────────────
-This module operates after tokenization and preprocessing, acting as the
-structural classification engine before semantic interpretation. It determines
-which structural type best describes a phrase, assigns a confidence score,
-and flags ambiguity or potential structural overlap. This classification
-informs downstream interpretation, resolution, and calendar logic.
-
-Core Focus:
-──────────────────────────────────────────────
-- Run all structure-type classifiers in permutation order (first-match-wins)
-- Compute majority votes across structure types for robust classification
-- Validate phrases using structure-specific rules (e.g. containment hierarchy)
-- Detect and parse partial dates and deictic terms (e.g. "today", "July 4")
-- Output normalized structure labels, confidence, parts, and reasons
-
-Note:
-──────────────────────────────────────────────
-This module focuses purely on structure and syntactic relationships.
-It does **not** assess calendar realism, numeric bounds, or contextual logic.
-Those checks are delegated to the `semantic_validation` layer.
+Each classifier order contributes a vote for its first match. The winning
+structure and its confidence are passed to semantic validation.
 """
 
 import logging
@@ -137,7 +101,6 @@ def analyze_structure_votes(tokens):
     confidence = top_count / total
     ambiguous = confidence <= 0.5
 
-    # Optional: capture close runners-up (within 2 votes of the winner)
     co_occurring = [label for label, count in sorted_votes if count >= top_count - 2 and label != top]
 
     return {
@@ -178,7 +141,6 @@ def validate_temporal_structure(tokens, this_anchor_removal=True, auto_add_prepo
     if this_anchor_removal:
         tokens = remove_unnecessary_this(tokens)
 
-    # Deictic expression shortcut
     if len(tokens) == 1:
         t = tokens[0].lower()
         if t in deictic_tokens:
@@ -193,7 +155,6 @@ def validate_temporal_structure(tokens, this_anchor_removal=True, auto_add_prepo
                 "parts": deictic_tokens[t],
             }
 
-    # Early check: if this is a standalone partial date, it's automatically an intersection
     if (
         len(tokens) == 2
         and tokens[0].lower() == "this"

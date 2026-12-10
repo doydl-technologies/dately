@@ -1,29 +1,17 @@
 #
 # DOYDL's Temporal Parsing & Normalization Engine — dately
 #
-# The `dately` module is a deterministic engine for parsing, resolving, and normalizing
-# temporal expressions across both natural and symbolic language contexts — built for NLP
-# workflows, cross-platform date handling, and fine-grained temporal reasoning.
+# A deterministic engine for parsing, resolving, and normalizing
+# natural and symbolic temporal expressions through structured
+# tokenization, grammatical analysis, and rule-based semantic
+# composition.
 #
-# Designed with formal grammatical rigor, `dately` interprets phrases like “first five days of next month,”
-# “Q3 of last year,” and “April 3” — handling cardinal/ordinal resolution, anchored structures, and
-# ambiguous or implicit references with linguistic sensitivity.
+# Copyright (c) 2024-2026 DOYDL Technologies.
 #
-# The engine combines structured tokenization, symbolic transformation, and rule-based semantic
-# composition to support precision across tasks such as entity recognition, information extraction,
-# and temporal normalization in noisy or informal text.
-#
-# It guarantees invertibility, transparency, and cross-platform consistency, resolving platform-specific
-# formatting differences (e.g. Windows vs. Unix) while maintaining NLP-grade flexibility for English-language
-# temporal constructions.
-#
-# Whether embedded in intelligent agents, ETL pipelines, or legal/medical NLP systems, `dately` brings
-# clarity and structure to temporal meaning — bridging symbolic logic with real-world language.
-#
-# Copyright (c) 2024 by DOYDL Technologies. All rights reserved.
+# SPDX-License-Identifier: MIT
 #
 # Permission is hereby granted, free of charge, to any person obtaining a copy
-# of this software and associated documentation files (the “Software”), to deal
+# of this software and associated documentation files (the "Software"), to deal
 # in the Software without restriction, including without limitation the rights
 # to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
 # copies of the Software, and to permit persons to whom the Software is
@@ -32,7 +20,7 @@
 # The above copyright notice and this permission notice shall be included in all
 # copies or substantial portions of the Software.
 #
-# THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 # IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
 # FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
 # AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
@@ -42,35 +30,10 @@
 #
 
 """
-Understanding the Module
-──────────────────────────────────────────────
-This module performs syntactic-level analysis and validation of temporal
-expressions, covering five primary structural types: containment, anchoring,
-intersection, compound, and relative. It identifies structural patterns,
-enforces grammatical constraints, and validates hierarchical relationships
-between temporal units based on rank, modifiers, and phrase logic.
+Recognize the grammatical structures used by temporal expressions.
 
-Role in the NLP Pipeline:
-──────────────────────────────────────────────
-This module serves as the first pass in temporal expression analysis.
-It classifies input phrases structurally before passing them to deeper layers
-such as semantic interpretation, resolution, or execution. Its output helps
-determine whether a temporal phrase is structurally valid and what type
-of structural behavior it encodes.
-
-Core Focus:
-──────────────────────────────────────────────
-- Classify temporal phrases into structural types using syntactic cues
-- Validate the well-formedness of containment, anchoring, and intersection patterns
-- Handle compound expressions that merge anchoring and containment
-- Parse and interpret relative time expressions and offsets
-- Extract structured parts (modifiers, anchors, contained units) for downstream logic
-
-Note:
-──────────────────────────────────────────────
-This module focuses solely on structural and syntactic validation.
-It does **not** evaluate semantic realism (e.g., "55th day of the week").
-That logic belongs to the `semantic_validation` layer.
+These classifiers identify containment, anchoring, intersection, compound,
+and relative forms. Semantic validation checks calendar bounds separately.
 """
 
 import logging
@@ -80,25 +43,13 @@ from ..temporal_core.temporal_units import (
     _unit_map,
     base_unit_map,
     global_rank,
-    # _norm_ordinals,
     is_valid_containment_with_partial,
     named_units,
     normalize_named_unit,
 )
 from ..temporal_preprocessing import PhraseEngine
 
-# 1. Containment (hierarchical nesting)
-# ────────────────────────────────────────────────────────────────────────────
-# Describes a smaller temporal unit nested within a larger one.
-# Uses explicit grammatical signals like "of":
-#   e.g. "day of the week", "week of April", "month of 2022"
-#
-# Structure Pattern:
-#   <contained_unit> of <container_unit>
-#
-# Validation:
-# - The units must follow a proper hierarchy (smaller → larger)
-# - Optionally validated against contextual bounds (e.g. only 7 days in a week)
+# Containment nests a finer unit within a coarser one, as in "week of April".
 
 temporal_units = {
     "day_of_month": {"dimension": "monthly_position", "rank": 1},
@@ -142,14 +93,11 @@ def _is_hierarchy_correct(smaller, larger):
         the base units: "day", "week", "month", "quarter", or "year".
         """
         t = token.strip().lower()
-        # 2a. direct base-unit synonyms
         if t in global_rank:
             return t
-        # 2b. named instance → generic key
         if t in named_units:
             unit_key, _ = named_units[t]
             return base_unit_map[unit_key]
-        # 2c. fine‐grained key → base unit
         if t in temporal_units:
             return base_unit_map[t]
         raise ValueError(f"Unknown time unit: {token!r}")
@@ -168,7 +116,6 @@ def is_containment_structure(tokens):
         return False
 
     idx = tokens.index("of")
-    # must have at least one token on each side
     if idx < 1 or idx >= len(tokens) - 1:
         return False
 
@@ -180,34 +127,20 @@ def is_containment_structure(tokens):
     container_tok = tokens[idx + 1]
 
     try:
-        # normalize_named_unit maps named tokens → base units ("day","week","month",...)
         contained_base = normalize_named_unit(contained_tok)
         container_base = normalize_named_unit(container_tok)
     except ValueError:
         return False
 
-    # check granularity: smaller(rank) < larger(rank)
     return _is_hierarchy_correct(contained_base, container_base)
 
 
-# 2. Anchoring (relative to a reference point)
-# ────────────────────────────────────────────────────────────────────────────
-# Positions a temporal unit in relation to the present or another reference.
-# Uses directional modifiers like "next", "last", "this", "from", etc.
-#   e.g. "next week", "last quarter", "this Friday", "starting from March"
-#
-# Structure Pattern:
-#   <modifier> <unit>
-#
-# Validation:
-# - Modifier must be valid for the unit (e.g. "next" applies to "month", not "2024")
-# - Handles both absolute references ("this year") and dynamic ones ("from May")
+# Anchoring pairs a modifier with an allowed unit, as in "next week".
 
-anchor_modifier_valid_units = {  # Each modifier maps to a set of allowed base temporal units
+anchor_modifier_valid_units = {
     "next": {"day", "week", "month", "quarter", "year"},
     "last": {"day", "week", "month", "quarter", "year"},
     "this": {"day", "week", "month", "quarter", "year", "season"},
-    # "ago": {"day", "week", "month", "quarter", "year"},
     "from": {"month", "quarter", "year"},  # often used in ranges
     "starting from": {"month", "quarter", "year"},  # range anchor
 }
@@ -221,7 +154,6 @@ def _normalize_anchor(token):
     Return the normalized base unit.
     """
     t = token.strip().lower()
-    # 1) If it's already a base unit, return as‑is
     if (
         t
         in anchor_modifier_valid_units["next"]
@@ -231,7 +163,6 @@ def _normalize_anchor(token):
         | anchor_modifier_valid_units["starting from"]
     ):
         return t
-    # 2) Otherwise map named units → generic unit keys, then to base
     if t in named_units:
         unit_key, _ = named_units[t]
         return base_unit_map[unit_key]
@@ -245,21 +176,18 @@ def is_valid_anchor(modifier, token):
     """
     mod = modifier.lower()
 
-    # Handle partial date targets like "march 2023"
     if PhraseEngine.is_partial_date([token], include_year=True, return_val=False):
         parts = PhraseEngine.is_partial_date([token], include_year=True, return_val=True)
-        # Infer base anchor level from the date parts
         if "day" in parts:
             base = "day"
         elif "month" in parts and "year" in parts:
             base = "month"
         else:
-            base = "year"  # fallback
+            base = "year"
 
         valid_targets = anchor_modifier_valid_units.get(mod, set())
         return base in valid_targets
 
-    # Handle non-partial date anchors (like "march" or "q2")
     base = _normalize_anchor(token)
     valid_units = anchor_modifier_valid_units.get(mod, set())
     return base in valid_units
@@ -281,7 +209,6 @@ def parse_anchoring_range(phrase):
     count = 1
     unit_token = None
 
-    # Detect an explicit cardinal number
     if len(tokens) >= 3 and numbers.num_type(tokens[1]) in {"cardinalNumber", "cardinalWord"}:
         count = int(numbers.to_type(tokens[1], target="cardinalNumber"))
         unit_token = tokens[2]
@@ -302,18 +229,7 @@ def is_anchoring_structure(tokens):
     return tokens and tokens[0] in set(anchor_modifier_valid_units.keys())
 
 
-# 3. Intersection (Cross-Frame Filtering)
-# ────────────────────────────────────────────────────────────────────────────
-# Combines two units to form a logical overlap or filter.
-#   e.g. "Friday April", "April 5", "May 2022", "Q2 2023"
-#
-# Structure Pattern:
-#   <unit1> <unit2> — unordered, both refer to time
-#
-# Validation:
-# - Must be valid intersectable pair (e.g. "day" + "month", "month" + "year")
-# - No same-grain overlaps unless explicitly allowed (e.g. "Monday and Tuesday" is fine, but not "week week")
-# - Partial dates (e.g. "July 4") are treated as natural intersections
+# Intersection combines compatible units, as in "April 5" or "Q2 2023".
 
 intersection_pairs = {
     "day": {"week", "month", "quarter", "year"},
@@ -326,9 +242,6 @@ intersection_pairs = {
 }
 
 
-# Define a blacklist of (base_unit_A, base_unit_B) pairs
-# that should never be allowed to intersect.
-# Same-grain intersections are invalid:
 illegal_intersection_pairs = {
     # same-level units
     ("day", "day"),
@@ -403,24 +316,12 @@ def is_intersection_structure(tokens):
     return False
 
 
-# 4. Compound (Anchoring + Containment)
-# ────────────────────────────────────────────────────────────────────────────
-# Combines containment and anchoring to create a fully scoped reference.
-#   e.g. "second Friday of next month", "first day of this quarter"
-#
-# Structure Pattern:
-#   <ordinal/cardinal> <contained_unit> of <modifier> <anchor_unit>
-#
-# Validation:
-# - Validates both:
-#     • Containment: e.g. "Friday" within "month"
-#     • Anchoring: e.g. "next month"
-# - Optionally checks contextual bounds (e.g. no "6th Friday of February")
+# Compound expressions combine containment and anchoring, as in "second Friday of next month".
 
 
 def extract_compound_parts(tokens):
     if "of" not in tokens:
-        return None  # not compound
+        return None
 
     idx = tokens.index("of")
     left = tokens[:idx]
@@ -449,7 +350,6 @@ def validate_compound_structure(contained_token, anchor_token, modifier=None):
     try:
         contained_unit = normalize_named_unit(contained_token)
 
-        # Accept partial dates (e.g. "april 2023") as the container anchor
         if PhraseEngine.is_partial_date([anchor_token], include_year=True, return_val=False):
             if not is_valid_containment_with_partial([anchor_token]):
                 return False, "Partial date not a valid container"
@@ -458,11 +358,9 @@ def validate_compound_structure(contained_token, anchor_token, modifier=None):
         else:
             container_unit = _normalize_anchor(anchor_token)
 
-        # Step‑1  containment hierarchy
         if not _is_hierarchy_correct(contained_unit, container_unit):
             return False, "Invalid containment: unit does not fit in anchor"
 
-        # Step‑2  anchoring modifier
         if modifier and not is_valid_anchor(modifier, anchor_token):
             return False, "Invalid modifier for this anchor"
 
@@ -481,18 +379,7 @@ def is_compound_structure(tokens):
     return bool(right and right[0] in set(anchor_modifier_valid_units.keys()))
 
 
-# 5. Relative (Offset-Based References)
-# ────────────────────────────────────────────────────────────────────────────
-# Refers to a range or count of units relative to the current moment.
-#   e.g. "last 3 days", "next 5 weeks", "2 days ago", "3 months from now"
-#
-# Structure Pattern:
-#   <direction/modifier> <cardinal> <unit> [optional anchor]
-#
-# Validation:
-# - Must include direction (e.g. "ago", "next", "last", "from")
-# - May imply containment ("days" within "week") but is driven by offset logic
-# - Special tokens like "today", "yesterday", and "tomorrow" also fall under this structure
+# Relative expressions describe offsets or spans, as in "2 days ago" and "next 5 weeks".
 
 relative_modifiers = {"ago", "from now", "before", "after", "prior to"}
 
@@ -522,7 +409,6 @@ def parse_relative_structure(tokens):
     elif "before" in joined or "prior to" in joined:
         direction = -1
 
-    # Simple pattern match: [number] [unit] [modifier]
     for i, tok in enumerate(tokens):
         try:
             if numbers.num_type(tok) in {"cardinalNumber", "cardinalWord"}:

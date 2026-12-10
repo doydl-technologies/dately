@@ -1,29 +1,17 @@
 #
 # DOYDL's Temporal Parsing & Normalization Engine — dately
 #
-# The `dately` module is a deterministic engine for parsing, resolving, and normalizing
-# temporal expressions across both natural and symbolic language contexts — built for NLP
-# workflows, cross-platform date handling, and fine-grained temporal reasoning.
+# A deterministic engine for parsing, resolving, and normalizing
+# natural and symbolic temporal expressions through structured
+# tokenization, grammatical analysis, and rule-based semantic
+# composition.
 #
-# Designed with formal grammatical rigor, `dately` interprets phrases like “first five days of next month,”
-# “Q3 of last year,” and “April 3” — handling cardinal/ordinal resolution, anchored structures, and
-# ambiguous or implicit references with linguistic sensitivity.
+# Copyright (c) 2024-2026 DOYDL Technologies.
 #
-# The engine combines structured tokenization, symbolic transformation, and rule-based semantic
-# composition to support precision across tasks such as entity recognition, information extraction,
-# and temporal normalization in noisy or informal text.
-#
-# It guarantees invertibility, transparency, and cross-platform consistency, resolving platform-specific
-# formatting differences (e.g. Windows vs. Unix) while maintaining NLP-grade flexibility for English-language
-# temporal constructions.
-#
-# Whether embedded in intelligent agents, ETL pipelines, or legal/medical NLP systems, `dately` brings
-# clarity and structure to temporal meaning — bridging symbolic logic with real-world language.
-#
-# Copyright (c) 2024 by DOYDL Technologies. All rights reserved.
+# SPDX-License-Identifier: MIT
 #
 # Permission is hereby granted, free of charge, to any person obtaining a copy
-# of this software and associated documentation files (the “Software”), to deal
+# of this software and associated documentation files (the "Software"), to deal
 # in the Software without restriction, including without limitation the rights
 # to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
 # copies of the Software, and to permit persons to whom the Software is
@@ -32,7 +20,7 @@
 # The above copyright notice and this permission notice shall be included in all
 # copies or substantial portions of the Software.
 #
-# THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 # IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
 # FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
 # AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
@@ -42,32 +30,10 @@
 #
 
 """
-Understanding the Module
-────────────────────────────────────────────────────
-This module defines the centralized registry for all named temporal units
-and provides core utilities for normalization, ranking, and preprocessing.
-It converts raw tokens (e.g. '4th', 'March', 'Q2') into standardized base units
-(e.g. 'day', 'month', 'quarter') that support structural and semantic analysis
-downstream in the NLP pipeline.
+Map literal and named temporal units to a hierarchy used by the grammar.
 
-Role in the NLP Pipeline:
-────────────────────────────────────────────────────
-This module underpins all structural and semantic operations by offering
-consistent unit mapping, ordinal normalization, and grammatical interpretation.
-It is used by syntactic structure classifiers, semantic validators, and
-temporal interpreters to ensure internal consistency across time-related logic.
-
-Core Focus:
-────────────────────────────────────────────────────
-- Normalize raw tokens into canonical base units
-- Maintain hierarchical relationships between units (via rank system)
-- Provide utilities to infer or preprocess temporal phrases (e.g., remove 'this')
-- Act as a shared dependency across containment, anchoring, intersection, and bounds validation
-
-Note:
-────────────────────────────────────────────────────
-This module is infrastructure-level. It performs no classification or scoring.
-It only enables higher-level logic through normalization, mapping, and rank control.
+Normalize weekday, month, quarter, and season names for containment checks,
+and handle implicit prepositions in tokenized phrases.
 """
 
 import logging
@@ -94,7 +60,6 @@ named_units = {
     "sat": ("day_of_week", 6),
     "sun": ("day_of_week", 7),
     "weekend": ("day_range", None),
-    # "week end": ("day_range", None),
     # months
     "january": ("month", 1),
     "february": ("month", 2),
@@ -194,12 +159,12 @@ def _norm_ordinals(token):
     Converts embedded ordinal strings like '4th' or 'twentieth' into cardinals.
     Preserves punctuation/delimiters.
     """
-    token = " ".join(token.split())  # normalize whitespace
-    parts = re.split(r"(\W+)", token)  # Split the text while preserving delimiters
+    token = " ".join(token.split())
+    parts = re.split(r"(\W+)", token)
     for index, w in enumerate(parts):
         if numbers.num_type(w) == "ordinalNumber":
             parts[index] = numbers.to_type(w, "cardinalNumber", as_str=True)
-    return "".join(parts)  # Join everything back together
+    return "".join(parts)
 
 
 def normalize_named_unit(token):
@@ -223,12 +188,10 @@ def normalize_named_unit(token):
         parts = PhraseEngine.is_partial_date([t], include_year=True, return_val=True)
         return "day" if parts.get("day") else "month"
 
-    # Try to match against known named units
     if t in named_units:
         unit_key, _ = named_units[t]
         return base_unit_map.get(unit_key, unit_key)
 
-    # As fallback, if already a base unit
     if t in base_unit_map.values():
         return t
 
@@ -237,10 +200,8 @@ def normalize_named_unit(token):
 
 def is_valid_containment_with_partial(container_tokens):
     if PhraseEngine.is_partial_date(container_tokens, include_year=True):
-        # Accept this as a container — valid containment
         return True
     else:
-        # Must be a broader unit like 'month', 'year', etc.
         normalized = normalize_named_unit(container_tokens[-1])
         return normalized in {"month", "quarter", "year"}
 
@@ -261,11 +222,10 @@ def remove_unnecessary_this(tokens):
                      before named units like months, days of the week, or quarters.
     """
     NAMED_UNITS = set(
-        # [unit for unit in sorted({unit for unit in timeline.time_units if unit != "half"}.union({"weekend"}))] +
         [unit for unit in [str(f) for f in list(timeline.days) if f not in ["day", "days"] and not str(f).isdigit()]]
         + [unit for unit in [f for f in list(timeline.months)]]
         +
-        # [unit for unit in list(set(timeline.seasons.list))] +
+        # Only weekdays, months, and quarters lose an explicit "this" here.
         timeline.quarters.list
     )
 
@@ -275,9 +235,8 @@ def remove_unnecessary_this(tokens):
         if tokens[i].lower() == "this" and i + 1 < len(tokens):
             next_word = tokens[i + 1].lower()
             if next_word in NAMED_UNITS:
-                # Skip "this" (do not append it)
-                i += 1  # Move to next token (the named unit)
-                continue  # The named unit is appended by the next iteration.
+                i += 1
+                continue
         output.append(tokens[i])
         i += 1
 
@@ -295,27 +254,22 @@ def insert_prepositions(tokens):
       3. Preserve fixed phrases (like "starting from") as blocks.
     """
 
-    # Helper to decide if a token is a basic time unit.
     def _is_basic_token(token):
         t = token.lower()
-        # 1) Any literal in named_units counts as a basic unit
         if t in named_units:
             return True
-        # 2) Any broad base unit (day, week, month, quarter, year)
         if t in set(base_unit_map.values()):
             return True
-        # 3) Partial dates also count
         try:
             return PhraseEngine.is_partial_date([token], include_year=True, return_val=False)
         except Exception:
             logging.getLogger("dately").debug("Recovering from a failed operation", exc_info=True)
             return False
 
-    # If "of" is already there, do nothing
     if any(tok.lower() == "of" for tok in tokens):
         return tokens[:]
 
-    # Step 1: Preserve fixed phrases like "starting from"
+    # Preserve fixed phrases such as "starting from" before inserting "of".
     result = []
     i = 0
     while i < len(tokens):

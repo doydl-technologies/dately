@@ -1,29 +1,17 @@
 #
 # DOYDL's Temporal Parsing & Normalization Engine — dately
 #
-# The `dately` module is a deterministic engine for parsing, resolving, and normalizing
-# temporal expressions across both natural and symbolic language contexts — built for NLP
-# workflows, cross-platform date handling, and fine-grained temporal reasoning.
+# A deterministic engine for parsing, resolving, and normalizing
+# natural and symbolic temporal expressions through structured
+# tokenization, grammatical analysis, and rule-based semantic
+# composition.
 #
-# Designed with formal grammatical rigor, `dately` interprets phrases like “first five days of next month,”
-# “Q3 of last year,” and “April 3” — handling cardinal/ordinal resolution, anchored structures, and
-# ambiguous or implicit references with linguistic sensitivity.
+# Copyright (c) 2024-2026 DOYDL Technologies.
 #
-# The engine combines structured tokenization, symbolic transformation, and rule-based semantic
-# composition to support precision across tasks such as entity recognition, information extraction,
-# and temporal normalization in noisy or informal text.
-#
-# It guarantees invertibility, transparency, and cross-platform consistency, resolving platform-specific
-# formatting differences (e.g. Windows vs. Unix) while maintaining NLP-grade flexibility for English-language
-# temporal constructions.
-#
-# Whether embedded in intelligent agents, ETL pipelines, or legal/medical NLP systems, `dately` brings
-# clarity and structure to temporal meaning — bridging symbolic logic with real-world language.
-#
-# Copyright (c) 2024 by DOYDL Technologies. All rights reserved.
+# SPDX-License-Identifier: MIT
 #
 # Permission is hereby granted, free of charge, to any person obtaining a copy
-# of this software and associated documentation files (the “Software”), to deal
+# of this software and associated documentation files (the "Software"), to deal
 # in the Software without restriction, including without limitation the rights
 # to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
 # copies of the Software, and to permit persons to whom the Software is
@@ -32,7 +20,7 @@
 # The above copyright notice and this permission notice shall be included in all
 # copies or substantial portions of the Software.
 #
-# THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 # IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
 # FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
 # AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
@@ -55,22 +43,10 @@ def _parse_quantified_time_expression(phrase):
     the extracted number and the associated time unit. Otherwise, it returns None.
     """
 
-    # Normalize expressions by removing possessive forms, such as in "last year's events" or
-    # "this week's meeting". Possessive constructions introduce unnecessary syntactic
-    # complexity and can interfere with token-based pattern matching. This step ensures
-    # a clean lexical structure by removing "'s" or other possessive suffixes that
-    # do not contribute meaningful temporal information to parsing.
+    # Strip possessive endings before matching unit names, as in "last year’s events".
     phrase = PhraseEngine.temporal_inflect.remove_possessive_ownership(phrase)
 
-    # Define canonical "X ago" patterns where X is a temporal unit. These units include:
-    # - Standard duration terms: days, weeks, months, years (excluding fractional terms like "half")
-    # - Weekday and weekend references (e.g., "weekend ago")
-    # - Named days (e.g., "Monday ago"), months ("March ago"), seasons ("Fall ago")
-    # - Quarter references ("Q1 ago")
-    #
-    # These patterns serve as anchors for identifying temporal expressions that may
-    # lack explicit numeric quantifiers, such as "week ago", and require normalization
-    # to "1 week ago" for consistent downstream processing.
+    # Normalize supported units without a quantity, such as "week ago", to a count of one.
     _patterns = (
         [[unit, "ago"] for unit in sorted({unit for unit in timeline.time_units if unit != "half"}.union({"weekend"}))]
         + [
@@ -78,24 +54,16 @@ def _parse_quantified_time_expression(phrase):
             for unit in [str(f) for f in list(timeline.days) if f not in ["day", "days"] and not str(f).isdigit()]
         ]
         +
-        # [[unit, "ago"] for unit in [f for f in list(timeline.months)]] +
+        # Seasons use the same implicit count as weekdays.
         [[unit, "ago"] for unit in list(set(timeline.seasons.list))]
         + [[unit, "ago"] for unit in ["q1", "q2", "q3", "q4"]]
     )
-    # Check for a match against any of the canonical patterns defined above. If a match is found,
-    # this indicates the phrase likely begins with an unquantified time unit (e.g., "day ago").
-    # Insert an explicit quantifier (`1`) at the start of these phrases to
-    # standardize the format — for example, converting "week ago" → "1 week ago".
-    # This normalization is important for ensuring uniformity before number extraction.
     if PhraseEngine.match.lexical(phrase, lexical_match=_patterns, token_index=[0, 1], exact=True):
         phrase = PhraseEngine.sub.any(
             phrase, replacements={" ".join(p): f"1 {' '.join(p)}" for p in _patterns}, prefix=False, return_tokens=False
         )
 
-    # Handle a separate but semantically equivalent case: expressions starting with "a",
-    # such as "a month ago" or "a weekend ago". These are conceptually identical to "1 month ago",
-    # but the indefinite article "a" needs to be replaced with the explicit quantifier "1"
-    # for reliable numeric parsing. This step systematically scans for such constructs and rewrites them.
+    # Treat the indefinite article in "a month ago" as a count of one.
     _updated_patterns = [["a"] + x[:] for x in _patterns]
     if PhraseEngine.match.lexical(phrase, lexical_match=_updated_patterns, token_index=[0, 1], exact=True):
         phrase = PhraseEngine.sub.any(
@@ -107,10 +75,7 @@ def _parse_quantified_time_expression(phrase):
             return_tokens=False,
         )
 
-    # Some temporal expressions are preceded by adverbial modifiers that convey confidence levels
-    # or estimation — e.g., "roughly 3 weeks ago", "about 2 days ago", "exactly 1 year ago".
-    # While useful in natural conversation, these modifiers add no computational value for
-    # temporal resolution, so remove them to simplify the phrase structure.
+    # Discard precision modifiers such as "roughly" and "exactly" before parsing the quantity.
     if PhraseEngine.match.lexical(
         phrase, lexical_match=[["roughly"], ["about"], ["exactly"]], token_index=0, exact=False
     ):
@@ -118,56 +83,30 @@ def _parse_quantified_time_expression(phrase):
             phrase, replacements={"exactly": "", "about": "", "roughly": ""}, prefix=True, return_tokens=False
         )
 
-    # Perform a general normalization pass over the cleaned phrase. This step includes:
-    # - Spelling correction
-    # - Article removal ("a", "the")
-    # - Singularization of plural time units (e.g., "days" → "day")
-    # - Replacement of idiomatic constructs like "a couple of" → "couple"
-    #
-    # The purpose of this step is to unify all forms of equivalent temporal expressions
-    # into a canonical representation suitable for rule-based parsing or model-based resolution.
     phrase_tokenized = PhraseEngine.normalize(
         phrase,
         prefix_replace=None,
         remove_article=["a", "the"],
-        singularize=True,  # Make time unit singular if applicable then tokenize the phrase
+        singularize=True,
         replacements={"couple of": "couple", "a couple": "couple"},
     )
 
-    # If the phrase becomes empty after normalization, it likely did not contain any valid
-    # or recognizable temporal content. Return `None` to signal that no match
-    # should be processed further.
     if not phrase_tokenized:
         return None
 
-    # This routine handles only past-referencing phrases.
-    # Reject normalized phrases that do not include `ago`.
-    # This check allows the parser to cleanly separate "3 days ago" from
-    # similar-looking expressions like "in 3 days" or "after 2 days".
+    # Reserve this parser for offsets using "ago".
     if "ago" not in phrase_tokenized:
         return None
 
-    # Directly return atomic temporal references like "today", "yesterday", or "tomorrow"
-    # without further processing. These are already in a fully resolved state and require
-    # no quantification or normalization beyond their surface form.
     if len(phrase_tokenized) == 1 and phrase_tokenized[0] in ["today", "yesterday", "tomorrow"]:
         return phrase_tokenized
 
-    # Handle vague quantifiers such as "couple", "few", "several", and "many".
-    # These are mapped to numeric ranges internally, and a random value is selected
-    # to simulate a concrete instance. This facilitates converting "a couple days ago"
-    # into something parseable like "2 days ago".
+    # Sample a concrete count from the configured range for a vague quantifier.
     phrase_tokenized = PhraseEngine.sub.approximate_words(phrase_tokenized, 0, return_tokens=True)
 
-    # After normalization, the first token must be either a number-like term
-    # (e.g., "2", "three") or a quarter reference like "q1". If neither condition is met,
-    # the phrase cannot be interpreted as a quantified temporal expression.
     if not PhraseEngine.numbers.num_type(phrase_tokenized[0]) and phrase_tokenized[0] not in timeline.quarters.list:
         return None
 
-    # If the first token is a valid numeric word, convert it to its digit representation.
-    # This ensures uniformity in downstream processing, as all numerical values will
-    # appear in cardinal form (e.g., "three" → "3").
     quantifiable_number = (
         PhraseEngine.numbers.to_type(phrase_tokenized[0], target="cardinalNumber", as_str=True)
         if PhraseEngine.numbers.num_type(phrase_tokenized[0])
@@ -176,14 +115,9 @@ def _parse_quantified_time_expression(phrase):
     if quantifiable_number:
         phrase_tokenized[0] = quantifiable_number
 
-    # If the first token is neither numeric nor a recognized quarter even after normalization,
-    # the expression is not processable under this parser’s logic and should be discarded.
     if not quantifiable_number and phrase_tokenized[0] not in timeline.quarters.list:
         return None
 
-    # Special-case shortcut: if the normalized phrase is exactly "1 day ago",
-    # rewrite it to the simpler and more semantically precise "yesterday".
-    # This transformation improves interpretability for downstream logic.
     if phrase_tokenized and phrase_tokenized[-1].lower() == "ago" and phrase_tokenized == ["1", "day", "ago"]:
         return ["yesterday"]
 

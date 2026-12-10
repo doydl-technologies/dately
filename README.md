@@ -60,6 +60,7 @@ when an invoice is due a certain number of working days after an issue date.
 - [📦 Installation](#installation)
 - [🚀 Quick start](#quick-start)
 - [🗓️ Working with date and time strings](#working-with-date-and-time-strings)
+- [Choosing a numeric date order](#choosing-a-numeric-date-order)
 - [🗣️ Natural-language parsing](#natural-language-parsing)
 - [💼 Business days](#business-days)
 - [📊 Fiscal calendars](#fiscal-calendars-optional)
@@ -84,9 +85,8 @@ python -m pip install dately
 
 ### 2️⃣ Install a local checkout (optional)
 
-This README describes **4.7.8**, including business-day and fiscal-calendar
-features. To use a local checkout, run the following from the directory containing
-`setup.py`:
+Install the local checkout to try the features documented here. Run the commands
+from the directory containing `setup.py`:
 
 ```bash
 python -m venv .venv
@@ -186,6 +186,45 @@ dtly.convert_date("2026-03-04", to_format="%-m/%d/%Y")
 # '3/04/2026'
 ```
 
+### Choosing a numeric date order
+
+Create a parser with the date order used by your data source. The same input can
+represent different dates:
+
+```python
+import dately as dtly
+
+invoices = dtly.Parser(date_order="DMY", missing_year="raise")
+invoices.parse("10/6/2026")  # June 10, 2026
+invoices.parse("10/6/2026", date_order="MDY")  # October 6, 2026
+invoices.convert_date("10/6/2026", "%Y-%m-%d")  # "2026-06-10"
+```
+
+`MDY` is month/day/year, `DMY` is day/month/year, and `YMD` is year/month/day.
+You can also pass `date_order` directly to `parse()`, `convert_date()`, or
+`detect_date_format()`. An explicit order rejects dates that only fit another
+order. ISO calendar dates such as `2026-10-06` keep their meaning in every order.
+Without a preference, Dately uses its usual automatic detection.
+
+A regional `locale` can supply the order. Supported values are `en-US` (MDY),
+`en-GB`, `en-AU`, `en-NZ`, `de-DE`, `fr-FR` (DMY), and `ja-JP`, `zh-CN` (YMD).
+An explicit `date_order` wins when both are given in the same call. The
+`country` option continues to select business-day holidays.
+
+Use `missing_year="raise"` to require a year or `missing_year="reference"` to
+fill it from an explicit `reference_date`. The reference date also anchors
+relative expressions. Use `ambiguity="raise"` to flag a numeric date when
+multiple interpretations remain and no order is selected.
+`AmbiguousDateError.candidates` contains the possible dates. Missing years and
+invalid dates under the configured policy raise `MissingYearError` or
+`DateParseError`, respectively.
+
+For scripts, `dtly.set(date_order="DMY")` sets the default for module functions
+in the current execution context. `dtly.set()` resets it. A
+`with dtly.settings(date_order="MDY"):` block temporarily overrides that
+default and restores it on exit. A parser captures its defaults at construction,
+so later changes to module settings do not change its behavior.
+
 ### 📚 Process multiple values
 
 The string utilities support collections such as lists, NumPy arrays, and pandas
@@ -279,10 +318,9 @@ selections, such as weekends, can return a list of ranges.
 means an inclusive range beginning on the reference date and ending two days
 later. Business-day selections have their own rules, described below.
 
-The resolver initializes its reference date from the local current date when it
-is imported. It is not automatically refreshed at midnight. The public `parse()`
-API has no `reference_date` argument; use an explicit supported anchor such as
-`starting from 2026-11-06` when the calculation needs a fixed starting date.
+The default reference date is initialized from the local date when Dately is
+imported. Pass `reference_date=date(2026, 11, 6)` for a fixed starting point,
+or include an anchor such as `starting from 2026-11-06` in the expression.
 
 Configure week boundaries with either Monday or Sunday:
 
@@ -612,8 +650,8 @@ not preserve an existing instant by converting it between timezones.
 <a id="errors-and-practical-limits"></a>
 ## ⚠️ Errors and practical limits
 
-**🩺 Check outcomes before use.** Check `parse()` results before using them. Unsupported phrases can return `None`,
-while invalid calendar options and holiday lookup failures raise exceptions:
+Unsupported phrases can return `None`. Invalid calendar options or inputs that violate a selected
+parsing policy raise exceptions. Holiday lookup failures raise `HolidayLookupError`:
 
 ```python
 import dately as dtly
@@ -651,7 +689,7 @@ else:
 <a id="platform-support-development-and-releases"></a>
 ## 🖥️ Platform support and source installation
 
-Dately 4.7.8 provides wheels for CPython 3.8-3.14 on:
+Dately 4.8.0 targets CPython 3.8–3.14 wheels on these platforms:
 
 | System | Wheel architecture | Notes |
 | --- | --- | --- |
@@ -690,7 +728,7 @@ Runnable examples with expected output are available in the [`examples`](example
 ## 🏷️ Release history
 
 See [CHANGELOG.md](CHANGELOG.md) for the release history and
-[the 4.7.8 release notes](https://github.com/doydl-technologies/dately/releases/tag/v4.7.8) for upgrade guidance.
+[GitHub Releases](https://github.com/doydl-technologies/dately/releases) for published upgrade guidance.
 
 <a id="license"></a>
 ## ⚖️ License

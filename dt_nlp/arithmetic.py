@@ -1,29 +1,17 @@
 #
 # DOYDL's Temporal Parsing & Normalization Engine — dately
 #
-# The `dately` module is a deterministic engine for parsing, resolving, and normalizing
-# temporal expressions across both natural and symbolic language contexts — built for NLP
-# workflows, cross-platform date handling, and fine-grained temporal reasoning.
+# A deterministic engine for parsing, resolving, and normalizing
+# natural and symbolic temporal expressions through structured
+# tokenization, grammatical analysis, and rule-based semantic
+# composition.
 #
-# Designed with formal grammatical rigor, `dately` interprets phrases like “first five days of next month,”
-# “Q3 of last year,” and “April 3” — handling cardinal/ordinal resolution, anchored structures, and
-# ambiguous or implicit references with linguistic sensitivity.
+# Copyright (c) 2024-2026 DOYDL Technologies.
 #
-# The engine combines structured tokenization, symbolic transformation, and rule-based semantic
-# composition to support precision across tasks such as entity recognition, information extraction,
-# and temporal normalization in noisy or informal text.
-#
-# It guarantees invertibility, transparency, and cross-platform consistency, resolving platform-specific
-# formatting differences (e.g. Windows vs. Unix) while maintaining NLP-grade flexibility for English-language
-# temporal constructions.
-#
-# Whether embedded in intelligent agents, ETL pipelines, or legal/medical NLP systems, `dately` brings
-# clarity and structure to temporal meaning — bridging symbolic logic with real-world language.
-#
-# Copyright (c) 2024 by DOYDL Technologies. All rights reserved.
+# SPDX-License-Identifier: MIT
 #
 # Permission is hereby granted, free of charge, to any person obtaining a copy
-# of this software and associated documentation files (the “Software”), to deal
+# of this software and associated documentation files (the "Software"), to deal
 # in the Software without restriction, including without limitation the rights
 # to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
 # copies of the Software, and to permit persons to whom the Software is
@@ -32,7 +20,7 @@
 # The above copyright notice and this permission notice shall be included in all
 # copies or substantial portions of the Software.
 #
-# THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 # IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
 # FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
 # AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
@@ -42,57 +30,10 @@
 #
 
 """
-Understanding the Module
-────────────────────────────────────────────────────
-This module provides foundational utilities for structured time representation,
-standardized access to temporal units, and numeric-linguistic conversion. It is
-composed of two key components:
+Provide calendar tables and utilities for temporal arithmetic.
 
-1. `DateHelper` — a semantic interface for canonical month, day, quarter, and
-   season information. It handles leap-year logic, start/mid/end date expansion,
-   and normalized indexing across a variety of time units.
-
-2. `NumericConverter` — a utility for bidirectional transformation between
-   cardinal and ordinal forms, both numeric ("2nd") and linguistic ("second").
-
-Together, these tools form a reliable core for time normalization and conversion
-within any natural language pipeline involving dates, durations, or calendrical logic.
-
-Role in the NLP Pipeline
-────────────────────────────────────────────────────
-This module is typically invoked after language normalization and prior to any
-temporal resolution or execution logic. It prepares and structures input into
-predictable, computable formats that downstream systems can reason over.
-
-`DateHelper` plays a critical role in generating valid reference points for
-anchoring, containment, and windowing across months, quarters, and seasons —
-especially in the presence of vague or partial user input.
-
-`NumericConverter` ensures consistency across user representations like
-"second", "2", and "2nd", which are common in natural expressions of time.
-
-Core Focus
-────────────────────────────────────────────────────
-- Normalize and canonicalize temporal units (months, weekdays, seasons, quarters)
-- Provide date metadata (start/mid/end) for each time entity
-- Handle leap years when computing monthly/seasonal boundaries
-- Support alias mapping and reverse lookup across time vocabularies
-- Expose time lists with views for formatting (e.g., `.upper`, `.sorted`)
-- Convert between ordinal/cardinal words and numbers using `numbr`
-- Provide rich wrappers for month objects (e.g., `.mmddyy`, `.d`, `.mmm`, etc.)
-- Support structured formatting and comparisons for all date values
-
-Note
-────────────────────────────────────────────────────
-This module does not interpret raw user input or perform fuzzy parsing.
-It assumes input has already been normalized and focuses on deterministic
-transformation, lookup, and formatting.
-
-`DateHelper` is often coupled with language-level preprocessors and downstream
-date engines. `NumericConverter` complements this by ensuring type consistency
-in numeric reasoning tasks.
-
-It forms a shared utility layer across higher-level temporal modules.
+DateHelper exposes normalized weekdays, months, quarters, and seasons
+alongside date ranges; numbers converts numeric and linguistic forms.
 """
 
 import math
@@ -573,8 +514,8 @@ class DateHelper:
             """
 
             def __init__(self, data, parent):
-                self.data = data  # includes full MM/DD/YYYY structure
-                self._parent = parent  # reference to DateHelper
+                self.data = data
+                self._parent = parent
 
             @property
             def mmdd(self):
@@ -745,7 +686,7 @@ class DateHelper:
                 parent (DateHelper): The parent DateHelper instance used for resolving seasonal boundaries.
             """
             super().__init__(data)
-            self._parent = parent  # reference to DateHelper
+            self._parent = parent
 
         @property
         def list(self):
@@ -808,7 +749,7 @@ class DateHelper:
                     data (dict): The index dictionary to wrap.
                 """
                 super().__init__(data)
-                self._parent = parent  # reference to DateHelper to access OrderedSet
+                self._parent = parent
 
             @property
             def lower(self):
@@ -854,7 +795,6 @@ class DateHelper:
                 if key in self:  # Try normal (string) key lookup first
                     return super().__getitem__(key)
                 try:  # Try reverse lookup: value -> key
-                    # Search for the key that has this value
                     for k, v in self.items():
                         if v == key:
                             return k
@@ -876,7 +816,7 @@ class DateHelper:
             """
             super().__init__(data)
             self._index_func = index_func
-            self._parent = parent  # used to pass DateHelper to IndexView
+            self._parent = parent
 
         @property
         def index(self):
@@ -941,7 +881,6 @@ class DateHelper:
     def _ret_months(self, month):
         month_map = self.months
 
-        # Normalize input to lowercase string
         str_month = str(month).lower()
 
         # Case 1: if input is a string (abbreviation or full), look it up in month_map
@@ -1115,12 +1054,7 @@ class DateHelper:
         }
 
     def _create_valid_days_in_months(self, year=None):
-        """
-        Constructs a dictionary of base season date strings (MM/DD),
-        following the meteorological definition of the seasons.
-        Adjusts the end-of-February date based on whether the given
-        year is a leap year.
-        """
+        """Return month lengths for the given year, including leap-year February."""
         cy = int(year) if year is not None else self.year
         leap = self.is_leap_year(cy)
 
@@ -1230,7 +1164,6 @@ class DateHelper:
         current_year = int(year) if year is not None else self.year
         days_in_month = self._create_valid_days_in_months(current_year)
 
-        # Calculate weeks
         weeks_in_month = {month: math.ceil(days / 7) for month, days in days_in_month.items()}
 
         if m:

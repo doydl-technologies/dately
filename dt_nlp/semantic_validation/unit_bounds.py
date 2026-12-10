@@ -1,29 +1,17 @@
 #
 # DOYDL's Temporal Parsing & Normalization Engine — dately
 #
-# The `dately` module is a deterministic engine for parsing, resolving, and normalizing
-# temporal expressions across both natural and symbolic language contexts — built for NLP
-# workflows, cross-platform date handling, and fine-grained temporal reasoning.
+# A deterministic engine for parsing, resolving, and normalizing
+# natural and symbolic temporal expressions through structured
+# tokenization, grammatical analysis, and rule-based semantic
+# composition.
 #
-# Designed with formal grammatical rigor, `dately` interprets phrases like “first five days of next month,”
-# “Q3 of last year,” and “April 3” — handling cardinal/ordinal resolution, anchored structures, and
-# ambiguous or implicit references with linguistic sensitivity.
+# Copyright (c) 2024-2026 DOYDL Technologies.
 #
-# The engine combines structured tokenization, symbolic transformation, and rule-based semantic
-# composition to support precision across tasks such as entity recognition, information extraction,
-# and temporal normalization in noisy or informal text.
-#
-# It guarantees invertibility, transparency, and cross-platform consistency, resolving platform-specific
-# formatting differences (e.g. Windows vs. Unix) while maintaining NLP-grade flexibility for English-language
-# temporal constructions.
-#
-# Whether embedded in intelligent agents, ETL pipelines, or legal/medical NLP systems, `dately` brings
-# clarity and structure to temporal meaning — bridging symbolic logic with real-world language.
-#
-# Copyright (c) 2024 by DOYDL Technologies. All rights reserved.
+# SPDX-License-Identifier: MIT
 #
 # Permission is hereby granted, free of charge, to any person obtaining a copy
-# of this software and associated documentation files (the “Software”), to deal
+# of this software and associated documentation files (the "Software"), to deal
 # in the Software without restriction, including without limitation the rights
 # to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
 # copies of the Software, and to permit persons to whom the Software is
@@ -32,7 +20,7 @@
 # The above copyright notice and this permission notice shall be included in all
 # copies or substantial portions of the Software.
 #
-# THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 # IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
 # FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
 # AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
@@ -42,33 +30,10 @@
 #
 
 """
-Understanding the Module
-──────────────────────────────────────────────
-This module enforces **semantic bounds** on ordinal containment structures within
-temporal expressions. It defines numeric constraints for common containment
-relationships (e.g., "5th Friday of a month" is valid; "55th day of a week" is not).
-It supplements syntactic structure validation by evaluating numeric realism.
+Validate ordinal positions and quantities against calendar-unit bounds.
 
-Role in the NLP Pipeline:
-──────────────────────────────────────────────
-Once a phrase has been classified and structurally validated (via syntactic rules),
-this module serves as a **secondary validation layer** to ensure the expression is
-semantically plausible. For example, a structure may be syntactically valid
-but refer to an impossible unit position — this module flags such issues.
-
-Core Focus:
-──────────────────────────────────────────────
-- Define a comprehensive dictionary of max allowed values for temporal units
-- Evaluate whether an ordinal falls within realistic bounds for its container
-- Normalize unit types using shared mappings from core temporal logic
-- Provide developer-friendly reasons for why a phrase passed or failed
-
-Note:
-──────────────────────────────────────────────
-This module is only triggered for containment or compound structures involving
-**ordinal indexing** (e.g., "3rd Monday", "55th day"). It assumes structural
-validation has already succeeded, and is designed for **post-syntactic enforcement**
-within the semantic_validation layer.
+The bounds reject impossible requests such as a 55th day of a month.
+The resolver evaluates the exact range for a particular date.
 """
 
 import logging
@@ -123,7 +88,6 @@ unitContextMaxBounds = {
     ("day", "oct"): 31,
     ("day", "nov"): 30,
     ("day", "dec"): 31,
-    # Optional: quarters as containers for months or weeks
     ("month", "q1"): 3,
     ("month", "q2"): 3,
     ("month", "q3"): 3,
@@ -140,7 +104,6 @@ unitContextMaxBounds = {
     ("day", "q2"): 92,
     ("day", "q3"): 92,
     ("day", "q4"): 92,
-    # Optional: seasons as containers for months
     ("month", "spring"): 3,
     ("month", "summer"): 3,
     ("month", "fall"): 3,
@@ -212,7 +175,7 @@ unitContextMaxBounds = {
     ("sun", "year"): 53,
     # Days in a weekend
     ("day", "weekend"): 2,
-    ("weekday", "weekend"): 0,  # Explicitly disallowed for clarity
+    ("weekday", "weekend"): 0,
 }
 
 rangeContextMaxBounds = {
@@ -294,7 +257,6 @@ def validate_bounds(structure_result, original_tokens):
 
     # Partial dates require deriving the container from their parsed components.
     try:
-        # 1) Handle partial‑date containers
         if PhraseEngine.is_partial_date([container], include_year=True, return_val=False):
             parts = PhraseEngine.is_partial_date([container], include_year=True, return_val=True)
             container_unit = "day" if parts.get("day") else "month"
@@ -319,34 +281,27 @@ def validate_range_bounds(tokens):
     """
     t = [x.lower() for x in tokens]
 
-    # Must start with a directional modifier + cardinal
     if len(t) < 3 or t[0] not in DIRECTIONAL:
         return True, "Not a directional span expression"
 
-    # Extract the numeric count
     try:
         count = int(numbers.to_type(t[1], "cardinalNumber"))
     except Exception:
         logging.getLogger("dately").debug("Recovering from a failed operation", exc_info=True)
         return True, "No cardinal span detected"
 
-    # Next token is the span-unit (e.g. "week" or "weeks")
     raw_unit = t[2]
     try:
         span_unit = normalize_named_unit(raw_unit)
     except ValueError:
         return True, "Cannot normalize span unit"
 
-    # Find the container token:
-    #   - If there's an "of", skip past it and any fillers;
-    #   - Else, assume the last token is the container (skip fillers).
+    # Find the scope after "of", or use the last meaningful token when "of" is omitted.
     if "of" in t:
         idx = t.index("of") + 1
     else:
-        # Everything after the span-unit is potential container/fillers
         idx = 3
 
-    # Skip over any filler words
     while idx < len(t) and t[idx] in FILLER_WORDS:
         idx += 1
 
@@ -358,7 +313,6 @@ def validate_range_bounds(tokens):
     except ValueError:
         return True, "Cannot normalize container unit"
 
-    # Finally, look up the bound
     max_allowed = rangeContextMaxBounds.get((span_unit, container_unit))
     if max_allowed is None:
         return True, "No max span defined for this unit pair"

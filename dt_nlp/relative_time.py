@@ -1,29 +1,17 @@
 #
 # DOYDL's Temporal Parsing & Normalization Engine — dately
 #
-# The `dately` module is a deterministic engine for parsing, resolving, and normalizing
-# temporal expressions across both natural and symbolic language contexts — built for NLP
-# workflows, cross-platform date handling, and fine-grained temporal reasoning.
+# A deterministic engine for parsing, resolving, and normalizing
+# natural and symbolic temporal expressions through structured
+# tokenization, grammatical analysis, and rule-based semantic
+# composition.
 #
-# Designed with formal grammatical rigor, `dately` interprets phrases like “first five days of next month,”
-# “Q3 of last year,” and “April 3” — handling cardinal/ordinal resolution, anchored structures, and
-# ambiguous or implicit references with linguistic sensitivity.
+# Copyright (c) 2024-2026 DOYDL Technologies.
 #
-# The engine combines structured tokenization, symbolic transformation, and rule-based semantic
-# composition to support precision across tasks such as entity recognition, information extraction,
-# and temporal normalization in noisy or informal text.
-#
-# It guarantees invertibility, transparency, and cross-platform consistency, resolving platform-specific
-# formatting differences (e.g. Windows vs. Unix) while maintaining NLP-grade flexibility for English-language
-# temporal constructions.
-#
-# Whether embedded in intelligent agents, ETL pipelines, or legal/medical NLP systems, `dately` brings
-# clarity and structure to temporal meaning — bridging symbolic logic with real-world language.
-#
-# Copyright (c) 2024 by DOYDL Technologies. All rights reserved.
+# SPDX-License-Identifier: MIT
 #
 # Permission is hereby granted, free of charge, to any person obtaining a copy
-# of this software and associated documentation files (the “Software”), to deal
+# of this software and associated documentation files (the "Software"), to deal
 # in the Software without restriction, including without limitation the rights
 # to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
 # copies of the Software, and to permit persons to whom the Software is
@@ -32,7 +20,7 @@
 # The above copyright notice and this permission notice shall be included in all
 # copies or substantial portions of the Software.
 #
-# THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 # IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
 # FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
 # AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
@@ -56,33 +44,21 @@ def handle_time_boundaries(tokens):
     If none is present, it assumes 'this' by default. It then attempts to parse the anchor
     into a normalized form using `_parse_simple_relative_anchor`.
     """
-    # Step 1: Basic pattern check — only proceed if the structure is at least 3 tokens and
-    # matches the canonical form: boundary preposition ("start/middle/end") + "of" + time anchor.
     if len(tokens) >= 3 and tokens[0] in {"start", "middle", "end"} and tokens[1] == "of":
-        # Step 2: Extract everything after "of" — this represents the syntactic anchor
-        # (e.g., "next year", "last quarter", etc.).
         anchor_tokens = tokens[2:]
 
-        # Step 3: Ensure the anchor contains a temporal direction marker.
-        # If none is present, insert "this" as a default determiner. This aligns with how
-        # English temporal grammar implicitly assumes current period when unspecified.
+        # Default an undirected anchor to the current period.
         has_direction = any(word in {"next", "last", "this", "previous"} for word in anchor_tokens)
         if not has_direction and anchor_tokens:
             anchor_tokens.insert(0, "this")
 
-        # Step 4: Normalize and validate the anchor using grammar-aware anchor parser.
-        # This function checks if the anchor is a recognized relative structure (e.g., "last quarter").
         anchor_parse = _parse_simple_relative_anchor(" ".join(anchor_tokens))
 
-        # Step 5: If normalization fails (invalid grammar or unrecognized anchor), discard.
         if not anchor_parse:
             return None
 
-        # Step 6: Return a clean, normalized token list in the canonical format:
-        #   [boundary, "of", normalized anchor...]
         return [tokens[0], "of"] + anchor_parse
 
-    # Fallback: If the input doesn't match the expected boundary form, skip transformation.
     return None
 
 
@@ -91,12 +67,10 @@ def _parse_simple_relative_anchor(anchor_phrase):
     Parses time anchor expressions such as "last year", "first quarter", or "middle of year".
     Does not handle retrospective constructs like "two years ago".
     """
-    # Normalize and tokenize the input for consistent downstream parsing
     tokens = anchor_phrase.lower().strip().split()
     if not tokens:
         return None
 
-    # Recognized temporal direction markers and canonical time units
     DIRECTIONS = {"next", "last", "this", "previous", "past"}
     UNITS = (
         {"week", "month", "year", "quarter", "season"}
@@ -123,7 +97,6 @@ def _parse_simple_relative_anchor(anchor_phrase):
             num = PhraseEngine.numbers.to_type(tokens[1], target="cardinalNumber", as_str=True)
             return [first, str(num)] + tokens[2:]
 
-        # If the direction exists but isn't followed by a recognized structure, reject it
         return None
 
     # Handle expressions like "first quarter" or "third month",
@@ -137,7 +110,6 @@ def _parse_simple_relative_anchor(anchor_phrase):
     if first in {"start", "middle", "end"} and len(tokens) >= 3 and tokens[1] == "of" and tokens[2] in UNITS:
         return [first, "of"] + tokens[2:]
 
-    # If the expression does not match any valid temporal anchor grammar, return None
     return None
 
 
@@ -168,18 +140,12 @@ def _parse_subexpression(sub_tokens):
     if not sub_tokens:
         return None
 
-    # Identify whether the first token is an ordinal expression.
-    # This could be a word like "first", "third", or a marker like "middle".
     maybe_ordinal_value = PhraseEngine.numbers.to_type(sub_tokens[0], "ordinalWord") or SPECIAL_ORDINALS.get(
         sub_tokens[0]
     )
     if maybe_ordinal_value is None:
-        # If the first word doesn't represent an ordinal (e.g., "third") or special case,
-        # then the phrase doesn't match an expected sub-time pattern
         return None
 
-    # If the second token is a cardinal number (e.g., "5" in "first 5 days"),
-    # extract it for later validation.
     try:
         cardinal_number = None
         if len(sub_tokens) >= 2:
@@ -187,33 +153,25 @@ def _parse_subexpression(sub_tokens):
             if card_val is not None:
                 cardinal_number = card_val
     except ValueError:
-        # If parsing fails unexpectedly, we still allow fallback to original phrasing
+        # Keep the input tokens if cardinal conversion fails.
         return sub_tokens
 
-    # Determine the position where the time unit should appear,
-    # depending on whether a cardinal number precedes it.
     idx_for_unit = 1 if cardinal_number is None else 2
     if idx_for_unit >= len(sub_tokens):
-        return None  # Not enough tokens left to include a time unit
+        return None
 
     sub_unit = sub_tokens[idx_for_unit]
 
-    # Validate that the detected time unit is recognized:
-    # - Standard units like "week", "month", etc.
-    # - Weekday names like "monday", "friday", etc.
     RECOGNIZED_SUBUNITS = {"day", "week", "month", "quarter", "year", "half"}
     recognized_dow = {str(f).lower() for f in timeline.days if f not in {"day", "days"} and not str(f).isdigit()}
     recognized_sub = RECOGNIZED_SUBUNITS.union(recognized_dow)
 
     if sub_unit not in recognized_sub:
-        return None  # Invalid or unsupported time unit
+        return None
 
-    # If the expression has passed all structural checks, return it as a normalized sequence
     return [str(tok).lower() for tok in sub_tokens]
 
 
-## MAIN PARSING LOGIC FOR INTERPRETING STRUCTURED RELATIVE TIME EXPRESSIONS.
-##━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 def _parse_named_relative_expression(phrase):
     """
     Parses relative date/time expressions such as:
@@ -233,8 +191,7 @@ def _parse_named_relative_expression(phrase):
             parsed_tokens.insert(0, "this")  # Default to "this" for reference-less dates
         return parsed_tokens
 
-    # Normalize expressions like "a day" or "a week" → "1 day", "1 week"
-    # Helps unify indefinite article usage into a quantitative form
+    # Normalize an indefinite article to a count of one.
     if PhraseEngine.match.lexical(
         phrase,
         lexical_match=[["a", unit] for unit in sorted({unit for unit in timeline.time_units}.union({"weekend"}))],
@@ -243,8 +200,7 @@ def _parse_named_relative_expression(phrase):
     ):
         phrase = PhraseEngine.sub.any(phrase, replacements={"a": "1"}, prefix=True, return_tokens=False)
 
-    # Normalize expressions like "the day", "the week" → "day", "week"
-    # Strips out definite articles to match canonical units
+    # Remove definite articles before matching unit names.
     if PhraseEngine.match.lexical(
         phrase,
         lexical_match=[["the", unit] for unit in sorted({unit for unit in timeline.time_units}.union({"weekend"}))],
@@ -253,14 +209,10 @@ def _parse_named_relative_expression(phrase):
     ):
         phrase = PhraseEngine.sub.any(phrase, replacements={"the": ""}, prefix=True, return_tokens=False)
 
-    # Normalize whitespace and spacing artifacts
     phrase = PhraseEngine.clean_gaps(phrase)
 
-    # Remove possessive suffixes like "'s" or "s’" from tokens for clarity
     phrase = PhraseEngine.temporal_inflect.remove_possessive_ownership(phrase)
 
-    # Apply standardization routines: collapsing modifiers, replacing synonyms,
-    # stripping determiners, and harmonizing plurals/singulars
     phrase_tokenized = PhraseEngine.normalize(
         phrase,
         prefix_replace={
@@ -282,16 +234,13 @@ def _parse_named_relative_expression(phrase):
     if not phrase_tokenized:
         return None
 
-    # Drop unnecessary "this" markers in composite phrases
     phrase_tokenized = PhraseEngine.drop.this(phrase_tokenized, return_tokens=True)
 
-    # Replace sequences like "this past" with "last"
     phrase_tokenized = PhraseEngine.sub.past(phrase_tokenized, return_tokens=True)
 
     # Re-map "in" to "of" to conform to nested temporal grammars
     phrase_tokenized = PhraseEngine.sub.In(phrase_tokenized, return_tokens=True)
 
-    # If phrase is just "today", "yesterday", "tomorrow", return directly
     if len(phrase_tokenized) == 1 and PhraseEngine.match.lexical(
         phrase_tokenized, lexical_match=["today", "yesterday", "tomorrow"]
     ):
@@ -305,16 +254,14 @@ def _parse_named_relative_expression(phrase):
     if PhraseEngine.match.lexical(phrase_tokenized, lexical_match=["ago"]):
         return None
 
-    # Resolve approximates like "few" to a randomized fixed value (e.g., 3–5)
+    # Resolve approximate quantities by sampling their configured ranges.
     try:
         phrase_tokenized = PhraseEngine.sub.approximate_words(phrase_tokenized, 1, return_tokens=True)
     except IndexError:
         pass
 
-    # Drop redundant "1" tokens after temporal modifiers like "last" or "next"
     phrase_tokenized = PhraseEngine.drop.one(phrase_tokenized, return_tokens=True)
 
-    # Collapse "this day" into canonical "today" format
     if PhraseEngine.match.lexical(phrase_tokenized, lexical_match=["this"], token_index=0):
         if PhraseEngine.match.lexical(phrase_tokenized, lexical_match=["this", "day"], token_index=None, exact=True):
             return ["today"]
@@ -339,7 +286,6 @@ def _parse_named_relative_expression(phrase):
         ):
             return ["yesterday"]
 
-    # Handle time boundary expressions like "start of last quarter"
     boundary_result = handle_time_boundaries(phrase_tokenized)
     if boundary_result:
         return boundary_result
@@ -361,7 +307,6 @@ def _parse_named_relative_expression(phrase):
         left_side = phrase_tokenized[:idx_of]
         right_side = phrase_tokenized[idx_of + 1 :]
 
-        # Ensure the right-side anchor has direction, default to "this" if missing
         if not any(word in {"next", "last", "this", "previous"} for word in right_side) and right_side:
             right_side.insert(0, "this")
 
@@ -369,18 +314,15 @@ def _parse_named_relative_expression(phrase):
         if not anchor_parse:
             return None
 
-        # If left side is a recognized weekday (e.g., "Friday")
         if left_side[0] in {str(f) for f in list(timeline.days) if f not in {"day", "days"} and not str(f).isdigit()}:
             left_parse = left_side
 
-        # If left side starts with an ordinal or a normalized quarter label
         elif PhraseEngine.numbers.num_type(left_side[0]) in ("ordinalNumber", "ordinalWord"):
             left_side[0] = PhraseEngine.numbers.to_type(left_side[0], "ordinalWord")
             left_parse = left_side
         elif left_side[0] in timeline.quarters.list or left_side[0] in {"last", "previous", "next"}:
             left_parse = left_side
 
-        # Otherwise, attempt to interpret as quantifier-based temporal segment
         else:
             left_parse = _parse_subexpression(left_side)
             if not left_parse:
@@ -389,7 +331,6 @@ def _parse_named_relative_expression(phrase):
         parsed = left_parse + ["of"] + anchor_parse
         return parsed if parsed else None
 
-    # Simple fallback cases (e.g., "first quarter", "second week")
     ordinal = None
     ord_value = numbr.ordinalWordToOrdinalNum(phrase_tokenized[0])
     if ord_value is not None:
@@ -398,7 +339,6 @@ def _parse_named_relative_expression(phrase):
     elif numbr.ordinalNumToCardinalWord(phrase_tokenized[0]):
         ordinal = True
 
-    # If the first token is a cardinal but not a valid partial date, skip it
     if (
         not ordinal
         and not PhraseEngine.is_partial_date(" ".join(map(str, phrase_tokenized)).lower())

@@ -1,4 +1,3 @@
-// clean_str.c
 #include <stdio.h>
 #include <ctype.h>
 #include <string.h>
@@ -14,7 +13,7 @@ void clean_string(const char* input, char* output, size_t output_size) {
         i++;
     }
 
-    // Copy characters to output
+    // Collapse interior whitespace runs into a single space.
     for (; input[i] != '\0' && j < output_size - 1; i++) {
         if (isspace((unsigned char)input[i])) {
             if (!in_space) {
@@ -27,11 +26,9 @@ void clean_string(const char* input, char* output, size_t output_size) {
         }
     }
 
-    // Remove trailing space if exists
     if (j > 0 && output[j - 1] == ' ') {
         j--;
     }
 
-    // Null-terminate the output string
     output[j] = '\0';
 }

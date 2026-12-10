@@ -1,4 +1,3 @@
-// clean_str.h
 #ifndef CLEAN_STR_H
 #define CLEAN_STR_H
 #include <stddef.h>
