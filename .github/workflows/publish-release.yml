@@ -1,4 +1,4 @@
-name: Publish GitHub release
+name: Publish Dately to PyPI (manual)
 
 on:
   workflow_dispatch:
@@ -11,9 +11,6 @@ on:
         description: Successful Build Python downloads run for that exact tag commit
         required: true
         type: string
-  workflow_run:
-    workflows: [Build Python downloads]
-    types: [completed]
 
 permissions:
   contents: read
@@ -27,11 +24,8 @@ jobs:
   publish:
     if: >-
       github.repository == 'doydl-technologies/dately' &&
-      (github.event_name == 'workflow_dispatch' ||
-      (github.event.workflow_run.conclusion == 'success' &&
-       github.event.workflow_run.event == 'push' &&
-       startsWith(github.event.workflow_run.head_branch, 'v') &&
-       github.event.workflow_run.head_repository.full_name == github.repository))
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main'
     runs-on: ubuntu-22.04
     permissions:
       contents: write
@@ -50,7 +44,7 @@ jobs:
         with:
           script: |
             const {owner, repo} = context.repo;
-            const runId = process.env.INPUT_RUN_ID || context.payload.workflow_run?.id;
+            const runId = process.env.INPUT_RUN_ID;
             if (!/^\d+$/.test(String(runId))) throw new Error('A valid build run ID is required');
             const {data: run} = await github.rest.actions.getWorkflowRun({owner, repo, run_id: Number(runId)});
             if (run.conclusion !== 'success' || !['push', 'workflow_dispatch'].includes(run.event) ||
@@ -58,7 +52,7 @@ jobs:
                 run.path.split('@')[0] !== '.github/workflows/build-downloads.yml') {
               throw new Error('Expected a successful trusted Build Python downloads run');
             }
-            const tag = process.env.INPUT_TAG || run.head_branch;
+            const tag = process.env.INPUT_TAG;
             if (!/^v\d+\.\d+\.\d+$/.test(tag)) throw new Error('Expected a stable vX.Y.Z release tag');
             const {data: ref} = await github.rest.git.getRef({owner, repo, ref: `tags/${tag}`});
             let object = ref.object;
