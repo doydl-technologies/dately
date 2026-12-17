@@ -1,8 +1,16 @@
-name: Publish Dately to PyPI (manual)
+name: Publish Dately (manual)
 
 on:
   workflow_dispatch:
     inputs:
+      destination:
+        description: Publication destination (run GitHub first, then PyPI separately)
+        required: true
+        type: choice
+        default: github
+        options:
+          - github
+          - pypi
       tag:
         description: Existing stable release tag (for example v4.7.8)
         required: true
@@ -41,6 +49,7 @@ jobs:
         env:
           INPUT_TAG: ${{ inputs.tag }}
           INPUT_RUN_ID: ${{ inputs.run_id }}
+          DESTINATION: ${{ inputs.destination }}
         with:
           script: |
             const {owner, repo} = context.repo;
@@ -62,6 +71,14 @@ jobs:
             }
             if (object.type !== 'commit' || object.sha !== run.head_sha) {
               throw new Error('Release tag does not point to the tested build commit');
+            }
+            if (process.env.DESTINATION === 'pypi') {
+              const {data: release} = await github.rest.repos.getReleaseByTag({owner, repo, tag});
+              if (release.draft || release.prerelease || release.tag_name !== tag) {
+                throw new Error('Publish the stable GitHub release first');
+              }
+            } else if (process.env.DESTINATION !== 'github') {
+              throw new Error('Unknown publication destination');
             }
             core.setOutput('tag', tag);
             core.setOutput('sha', object.sha);
@@ -266,6 +283,7 @@ jobs:
           RELEASE_TAG: ${{ steps.release.outputs.tag }}
         run: python "$RUNNER_TEMP/dately-checks.py" --tag "$RELEASE_TAG" --artifacts artifacts
       - name: Upload complete draft, then publish
+        if: inputs.destination == 'github'
         uses: actions/github-script@v8
         env:
           RELEASE_TAG: ${{ steps.release.outputs.tag }}
@@ -351,6 +369,7 @@ jobs:
   pypi:
     name: Publish package to PyPI with trusted publishing
     needs: publish
+    if: inputs.destination == 'pypi'
     runs-on: ubuntu-22.04
     environment:
       name: pypi
