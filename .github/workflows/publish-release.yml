@@ -3,14 +3,6 @@ name: Publish Dately (manual)
 on:
   workflow_dispatch:
     inputs:
-      destination:
-        description: Publication destination (run GitHub first, then PyPI separately)
-        required: true
-        type: choice
-        default: github
-        options:
-          - github
-          - pypi
       tag:
         description: Existing stable release tag (for example v4.7.8)
         required: true
@@ -38,10 +30,6 @@ jobs:
     permissions:
       contents: write
       actions: read
-    outputs:
-      tag: ${{ steps.release.outputs.tag }}
-      sha: ${{ steps.release.outputs.sha }}
-      run_id: ${{ steps.release.outputs.run_id }}
     steps:
       - name: Verify build provenance and tag commit
         id: release
@@ -49,7 +37,6 @@ jobs:
         env:
           INPUT_TAG: ${{ inputs.tag }}
           INPUT_RUN_ID: ${{ inputs.run_id }}
-          DESTINATION: ${{ inputs.destination }}
         with:
           script: |
             const {owner, repo} = context.repo;
@@ -72,14 +59,6 @@ jobs:
             if (object.type !== 'commit' || object.sha !== run.head_sha) {
               throw new Error('Release tag does not point to the tested build commit');
             }
-            if (process.env.DESTINATION === 'pypi') {
-              const {data: release} = await github.rest.repos.getReleaseByTag({owner, repo, tag});
-              if (release.draft || release.prerelease || release.tag_name !== tag) {
-                throw new Error('Publish the stable GitHub release first');
-              }
-            } else if (process.env.DESTINATION !== 'github') {
-              throw new Error('Unknown publication destination');
-            }
             core.setOutput('tag', tag);
             core.setOutput('sha', object.sha);
             core.setOutput('run_id', String(runId));
@@ -92,7 +71,7 @@ jobs:
           python-version: "3.13"
       - name: Prepare release checks
         shell: bash
-        run: &prepare-release-checks |
+        run: |
           python - <<"PY"
           import os
           from pathlib import Path
@@ -283,7 +262,6 @@ jobs:
           RELEASE_TAG: ${{ steps.release.outputs.tag }}
         run: python "$RUNNER_TEMP/dately-checks.py" --tag "$RELEASE_TAG" --artifacts artifacts
       - name: Upload complete draft, then publish
-        if: inputs.destination == 'github'
         uses: actions/github-script@v8
         env:
           RELEASE_TAG: ${{ steps.release.outputs.tag }}
@@ -365,56 +343,3 @@ jobs:
               target_commitish: process.env.RELEASE_SHA, draft: false, make_latest: 'true',
             });
             core.notice(`Published ${tag} with ${files.length} validated downloads`);
-
-  pypi:
-    name: Publish package to PyPI with trusted publishing
-    needs: publish
-    if: inputs.destination == 'pypi'
-    runs-on: ubuntu-22.04
-    environment:
-      name: pypi
-      url: https://pypi.org/project/dately/
-    permissions:
-      contents: write
-      actions: read
-      id-token: write
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ needs.publish.outputs.sha }}
-          persist-credentials: false
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.13"
-      - name: Prepare release checks
-        shell: bash
-        run: *prepare-release-checks
-      - run: python -m pip install packaging
-      - uses: actions/download-artifact@v5
-        with:
-          github-token: ${{ github.token }}
-          run-id: ${{ needs.publish.outputs.run_id }}
-          pattern: dately-*
-          path: dist
-          merge-multiple: true
-      - name: Validate exact tagged distributions
-        env:
-          RELEASE_TAG: ${{ needs.publish.outputs.tag }}
-        run: python "$RUNNER_TEMP/dately-checks.py" --tag "$RELEASE_TAG" --artifacts dist
-      - name: Publish using GitHub OIDC identity
-        uses: pypa/gh-action-pypi-publish@release/v1
-        with:
-          packages-dir: dist/
-      - name: Finalize publication links
-        uses: actions/github-script@v8
-        env:
-          RELEASE_TAG: ${{ needs.publish.outputs.tag }}
-        with:
-          script: |
-            const {owner, repo} = context.repo;
-            const tag = process.env.RELEASE_TAG;
-            const {data: release} = await github.rest.repos.getReleaseByTag({owner, repo, tag});
-            const body = release.body
-              .replace(/This draft describes the planned `[^`]+` release\. The pinned command below becomes usable after that version is published to PyPI\. /, '')
-              .replace('PyPI release (planned; available after publication)', 'PyPI release');
-            await github.rest.repos.updateRelease({owner, repo, release_id: release.id, body});
